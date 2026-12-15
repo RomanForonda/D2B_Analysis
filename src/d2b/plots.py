@@ -31,17 +31,36 @@ def _grid(results: pd.DataFrame, value: str, fmt: int) -> np.ndarray:
     return mat
 
 
-def _axis_labels(results: pd.DataFrame, fmt: int) -> tuple[list[str], list[str]]:
-    """Row/column labels carrying the reagent ID of each axis."""
+def _axis_labels(results: pd.DataFrame, fmt: int) -> tuple[list[str], list[str], bool]:
+    """Row/column labels, carrying a reagent ID only where one actually applies.
+
+    On a crossed layout each row is one amine and each column one boron
+    reagent, so naming them is useful. On a randomised layout it would be
+    a lie, so the axis stays bare and the identity lives in the data.
+    """
     nr, nc = plates.shape(fmt)
     rows = [plates.row_label(i) for i in range(nr)]
     cols = [str(i + 1) for i in range(nc)]
-    if "amine" in results:
-        for rec in results.to_dict("records"):
-            r, c = plates.parse_well(rec["well"])
-            rows[r] = f"{plates.row_label(r)}  {rec['amine']}"
-            cols[c] = f"{c + 1}\n{rec['boron']}"
-    return rows, cols
+    if {"amine", "boron"} - set(results.columns):
+        return rows, cols, False
+
+    df = results.copy()
+    df["_row"] = df["well"].map(lambda w: plates.parse_well(w)[0])
+    df["_col"] = df["well"].map(lambda w: plates.parse_well(w)[1])
+
+    crossed = True
+    if (df.groupby("_row")["amine"].nunique() <= 1).all():
+        for r, amine in df.groupby("_row")["amine"].first().items():
+            rows[r] = f"{plates.row_label(r)}  {amine}"
+    else:
+        crossed = False
+
+    if (df.groupby("_col")["boron"].nunique() <= 1).all():
+        for c, boron in df.groupby("_col")["boron"].first().items():
+            cols[c] = f"{c + 1}\n{boron}"
+    else:
+        crossed = False
+    return rows, cols, crossed
 
 
 def plate_heatmap(
@@ -58,7 +77,7 @@ def plate_heatmap(
 ) -> Path:
     """Plate map in true plate geometry: the headline figure."""
     mat = _grid(results, value, fmt)
-    rows, cols = _axis_labels(results, fmt)
+    rows, cols, crossed = _axis_labels(results, fmt)
     nr, nc = mat.shape
     cmap = cmap or theme.cmap_magnitude
 
@@ -102,8 +121,9 @@ def plate_heatmap(
     cb.set_label(subtitle, color=theme.TEXT_SECONDARY)
 
     ax.set_title(title)
-    note = "row = amine · column = boron reagent"
-    if mark_precipitate and "precipitate" in results:
+    note = ("row = amine · column = boron reagent" if crossed
+            else "randomised layout: position carries no reagent identity")
+    if mark_precipitate and "precipitate" in results and results["precipitate"].any():
         note += " · ○ precipitate (heavy / light)"
     fig.text(0.0, 1.0, note, color=theme.TEXT_SECONDARY, fontsize=8,
              ha="left", va="bottom", transform=ax.transAxes)
@@ -118,7 +138,7 @@ def residual_heatmap(
 ) -> Path:
     """Residuals of the additive model: where reagents genuinely synergise."""
     mat = _grid(results, "residual", fmt)
-    rows, cols = _axis_labels(results, fmt)
+    rows, cols, crossed = _axis_labels(results, fmt)
     nr, nc = mat.shape
     lim = float(np.nanmax(np.abs(mat))) or 1.0
 

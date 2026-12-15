@@ -56,6 +56,9 @@ CONDITION_LABELS = {
     "atmosphere": ("Atmosphere", ""),
     "stirring": ("Stirring", ""),
     "seal": ("Plate seal", ""),
+    "lcms_method": ("LC-MS method", ""),
+    "lcms_column": ("LC-MS column", ""),
+    "uv_wavelength_nm": ("UV wavelength", "nm"),
     "operator": ("Operator", ""),
     "date": ("Date", ""),
 }

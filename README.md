@@ -43,14 +43,45 @@ variants are computed too, in case the adduct cyclises onto the sugar.
 diastereomers by retention time, normalises, fits the additive model, runs
 QC and writes the figures and report.
 
-**`00_make_design_workbook.py`** (optional) writes a workbook in exactly
-the format the parser expects — useful to see where things go, or to start
-a new plate, including 384.
+**`00_make_design_workbook.py`** writes a workbook in exactly the format
+the parser expects — to see where things go, or to start a new plate:
+
+It writes **two files**: the plate workbook and the master inventory.
+
+```bash
+# start from the reagents and combinations of an existing plate
+python scripts/00_make_design_workbook.py --from-existing --plate-id P002
+
+# a fresh 384-well plate with the combinations scattered across it
+python scripts/00_make_design_workbook.py --format 384 --plate-id P384-01 --randomize
+
+# another plate against an inventory that already exists
+python scripts/00_make_design_workbook.py --format 96 --plate-id P003 --no-master
+```
+
+Use `--randomize` whenever you can: it is what lets the QC tell a
+positional artefact apart from a reagent effect. Record the `--seed`;
+it is printed so the layout can be reproduced exactly.
+
+**`check_inventory.py`** scans every workbook in `data/raw/` and reports
+any reagent ID that maps to more than one structure, invalid SMILES, one
+compound entered under two IDs, and reagents used at more than one stock
+concentration or solvent.
 
 ## The design workbook
 
-Three things live in the sheet; the parser finds each by its title, so
-exact positions do not matter.
+Three things live in the plate sheet, laid out top to bottom:
+**Conditions**, then the **Layout** table, then the **reagent tables**
+stacked one under another (sugar, amines, boron reagents) holding just
+IDs and volumes. The parser finds each by its
+title, so you can move them, but one rule is strict:
+
+> **Every block must be contiguous, and blocks are separated by at least
+> one blank row.** A block ends at the first blank row in its first
+> column. Leave a gap inside a block and the rows below it are lost.
+
+The plate ID cells are filled **yellow** — it is the one value that must
+change on every new plate.
 
 ### 1. Reagent blocks
 
@@ -58,13 +89,21 @@ A title cell (`Sugar`, `Boronic acid/Pinacolate`, `Amine`, and also
 `Catalyst` or `Additive` if you add them) with this header row directly
 underneath:
 
-| ID | Name | CAS | SMILES | M | Solvent | V (uL) | MW |
-|----|------|-----|--------|---|---------|--------|----|
-| B02 | Benzeneboronic acid | 98-80-6 | `OB(O)C1=CC=CC=C1` | 1 M | EtOH | 25 | 121.93 |
+| ID | Name | CAS | SMILES | M | Solvent | V (uL) |
+|----|------|-----|--------|---|---------|--------|
+| B02 | Benzeneboronic acid | 98-80-6 | `OB(O)C1=CC=CC=C1` | 1 M | EtOH | 25 |
 
-`SMILES` is the source of truth — structures are drawn from it. `V (uL)`
-is the stock volume dispensed per well; it is what unlocks in-well
-concentrations, equivalents and theoretical yields.
+**`SMILES` is the single source of truth.** There is deliberately no MW
+column: molecular weight, formula, exact mass, the expected product and
+its candidate m/z, the SMARTS-based classifications (amine class,
+migrating-group class, ortho substitution, EWG/EDG counts, UV chromophore)
+are all derived from it by RDKit. A hand-typed MW can only drift out of
+step with the structure — if you keep one anyway, the pipeline treats it
+purely as a cross-check and reports any disagreement.
+
+`V (uL)` is the stock volume dispensed per well; it is what unlocks
+in-well concentrations, equivalents and theoretical yields. `Name` and
+`CAS` are for humans and traceability; neither feeds a calculation.
 
 ### 2. Conditions block
 
@@ -81,17 +120,120 @@ contiguous — the block ends at the first blank row.**
 | Atmosphere | air | |
 | Stirring | 600 | rpm |
 | Seal | adhesive film | |
+| LC-MS method | | |
+| LC-MS column | | |
+| UV wavelength | 254 | nm |
 | Operator | | |
 | Date | | |
+
+The LC-MS rows are worth filling in: peak areas from different
+chromatographic methods are not comparable, so the plate should carry its
+method rather than anyone's memory of it.
 
 Unrecognised keys are kept verbatim and shown in the report, so extra
 rows are free.
 
-### 3. Plate grid
+### 3. The layout — a long table
 
-Plate ID in the corner, boron IDs along the top, amine IDs down the side,
-well IDs in the cells. Visual observations go after a comma: `A4, P`
-(precipitate), `D9, SP` (small precipitate).
+One row per well, in any position on the sheet:
+
+| Plate | Well | Reaction | Sugar | Amine | Boron | Obs | Note |
+|-------|------|----------|-------|-------|-------|-----|------|
+| P002 | A1 | R1 | S01 | AM08 | B01 | | |
+| P002 | A4 | R1 | S01 | AM03 | B07 | P | heavy ppt at 2 h |
+| P002 | A4 | R2 | S01 | AM05 | B02 | | second rxn, same well |
+
+Only `Well` plus one role column are required. A long table expresses
+things a plate-shaped grid cannot:
+
+- **a randomised layout**, which is the only way to tell a positional
+  artefact apart from a reagent effect;
+- **several reactions in one well** — extra rows with a different
+  `Reaction`;
+- **more factors** — add a `Catalyst` or `Additive` column;
+- **384 and 1536 wells**, which are simply more rows.
+
+**Obs codes** — the generated sheet carries this legend beside the table,
+and the parser reads the same list, so the two cannot drift apart:
+
+| Code | Meaning |
+|------|---------|
+| `P` | precipitate |
+| `SP` | small precipitate |
+| `C` | colour change |
+| `G` | gel |
+
+Combine them with commas (`SP, C`). Leave the cell blank when there is
+nothing to report — blank means clean, not unknown. Record them all at
+the same time point, or the report will correlate incomparable
+observations against performance. Anything longer goes in `Note`, which
+is free text and is never parsed.
+
+> Older workbooks that put the layout in a **plate-shaped grid**, with
+> observations packed into the well cell (`A4, P`), are still read — your
+> existing `P96_layout_1.xlsx` parses unchanged. That format is simply no
+> longer generated.
+
+### 4. Master reagent inventory
+
+`reagents_master.xlsx` holds what belongs to the **substance** — role, ID,
+name, CAS, SMILES, stock concentration, solvent. Each plate workbook
+carries only the IDs it used and their volumes:
+
+```bash
+.venv/Scripts/python.exe scripts/01_prepare.py \
+    --layout data/raw/P002.xlsx --master data/raw/reagents_master.xlsx
+```
+
+The point is not saving typing. It makes "which structure is `B05`" a
+**single fact**. While every workbook carries its own copy of the SMILES,
+nothing stops them diverging, and pooling plates later merges two
+different compounds in silence. With one inventory that divergence is not
+merely detectable — it is impossible.
+
+Plate values override the master cell by cell, so a plate can change one
+reagent's stock concentration or solvent without touching the inventory.
+Volumes stay in the plate workbook: a volume belongs to a plate, not to a
+substance.
+
+**The cost, and how it is handled.** The master is a living file, so
+correcting a SMILES in it would retroactively change what an old plate
+claims to have contained. Every run therefore writes an immutable
+snapshot to `data/processed/snapshots/` — the reagents exactly as
+resolved for that plate, plus a provenance row naming the layout file,
+the master file and the timestamp. The master is the current truth; the
+snapshot is the historical record of one analysis.
+
+## Running a new plate
+
+Generate a plate workbook with `00_make_design_workbook.py`, or copy an
+existing one and rename it, then edit four things:
+
+1. **Plate ID** in the `Plate` column (highlighted yellow). It must be
+   unique — it is the key that keeps plates apart once several are
+   analysed together.
+2. **Reagent blocks**: the IDs used on this plate and the `V (uL)`
+   dispensed. Everything else about those reagents lives in the master.
+3. **Conditions**: volume, temperature, time, make-up solvent, LC-MS
+   method, date, operator.
+4. **Layout rows**: which reagents go in each well. Add rows for extra
+   reactions in a well; add columns for extra factors.
+
+Any reagent new to the group also gets a row in the master inventory,
+with its SMILES. Then:
+
+```bash
+.venv/Scripts/python.exe scripts/check_inventory.py                    # IDs still consistent?
+.venv/Scripts/python.exe scripts/01_prepare.py --layout data/raw/P002.xlsx --master data/raw/reagents_master.xlsx
+.venv/Scripts/python.exe scripts/02_analyze.py --peaks data/lcms/P002_peaks.csv
+```
+
+**Keep reagent IDs stable across plates.** If `B05` is one boronic acid on
+one plate and a different one on the next, nothing errors at the time and
+the two silently merge later. `check_inventory.py` scans every workbook in
+`data/raw/` and reports any ID that maps to more than one structure, any
+invalid SMILES, and any reagent used at more than one stock concentration
+or in more than one solvent.
 
 ## The schema you need to fill in
 

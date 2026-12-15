@@ -49,7 +49,9 @@ def well_stoichiometry(
     theoretical yield into milligrams.
     """
     conditions = conditions or {}
-    info = reagents.set_index("reagent_id")
+    # drop_duplicates guards against an ID repeated in the workbook:
+    # without it .loc returns a frame and everything downstream breaks
+    info = reagents.drop_duplicates("reagent_id").set_index("reagent_id")
     declared_total = conditions.get("total_volume_ul")
     makeup_solvent = conditions.get("makeup_solvent")
 
