@@ -235,6 +235,44 @@ the two silently merge later. `check_inventory.py` scans every workbook in
 invalid SMILES, and any reagent used at more than one stock concentration
 or in more than one solvent.
 
+## Importing from MassLynx
+
+`03_import_masslynx.py` turns a MassLynx peak export into the canonical
+peak CSV. Always look before you leap:
+
+```bash
+# what did the reader actually recognise? writes nothing
+python scripts/03_import_masslynx.py data/lcms/P002_export.txt --inspect
+
+# write the peak CSV
+python scripts/03_import_masslynx.py data/lcms/P002_export.txt --plate-id P002
+python scripts/02_analyze.py --peaks data/lcms/P002_peaks.csv
+```
+
+It reads both shapes MassLynx produces — a flat table with one header, and
+per-sample `Key: value` blocks each followed by their own peak table — and
+sniffs the delimiter (tab, comma, semicolon or aligned columns).
+
+**Mapping peaks to wells** is the part that usually breaks. It is tried
+three ways, in order:
+
+1. a location column (`1:A,1`, `A,12`, `A1` all parse);
+2. a well inside the sample name (`P002_A1`, `20261215-H12`);
+3. a MassLynx sample list, via `--sample-list`.
+
+Samples that match none of these — `Blank`, `QC_std_1`, a bare `RUN007` —
+are **reported, not dropped**. A peak with no well would otherwise vanish
+from the plate map without trace.
+
+If your export uses headings the reader does not know, `--inspect` prints
+what it found; extend `COLUMN_ALIASES` in `src/d2b/masslynx.py`.
+
+> **Prefer an export to the printed report.** A report PDF rounds the
+> areas, may print only peaks above a threshold — losing exactly the poor
+> wells you want to distinguish from "no reaction" — and needs OCR if the
+> pages are images. `scripts/inspect_pdf.py` will diagnose a PDF if a
+> proper export is genuinely unavailable.
+
 ## The schema you need to fill in
 
 The only thing to produce from the LC-MS software is a CSV with **one row

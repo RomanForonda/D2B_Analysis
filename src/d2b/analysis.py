@@ -189,7 +189,10 @@ def plate_qc(results: pd.DataFrame, value: str = "area_pct") -> pd.DataFrame:
     # systematic gradients: value correlated with row/column index
     for axis in ("row", "col"):
         sub = results[[axis, value]].dropna()
-        r = sub[axis].corr(sub[value], method="spearman") if len(sub) > 2 else np.nan
+        # Spearman is undefined on constant input, which happens on a
+        # partially imported plate; report it as unknown rather than warn.
+        ok = len(sub) > 2 and sub[axis].nunique() > 1 and sub[value].nunique() > 1
+        r = sub[axis].corr(sub[value], method="spearman") if ok else np.nan
         add(
             f"{axis}_gradient_rho",
             float(r),
@@ -268,7 +271,7 @@ def descriptor_correlations(
         if col not in merged:
             continue
         sub = merged[[col, value]].apply(pd.to_numeric, errors="coerce").dropna()
-        if sub[col].nunique() < 3:
+        if sub[col].nunique() < 3 or sub[value].nunique() < 2:
             continue
         rows.append(
             {
@@ -278,8 +281,9 @@ def descriptor_correlations(
                 "n": len(sub),
             }
         )
-    return (
-        pd.DataFrame(rows)
-        .sort_values("spearman_rho", key=lambda s: s.abs(), ascending=False)
-        .reset_index(drop=True)
-    )
+    out = pd.DataFrame(rows, columns=["factor", "descriptor", "spearman_rho", "n"])
+    if out.empty:  # nothing varied enough to correlate
+        return out
+    return out.sort_values(
+        "spearman_rho", key=lambda s: s.abs(), ascending=False
+    ).reset_index(drop=True)
