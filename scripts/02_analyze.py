@@ -1,0 +1,101 @@
+"""Paso 2: picos de LC-MS -> resultados, QC, figuras e informe HTML.
+
+    python scripts/02_analyze.py --simulate          # datos sinteticos de prueba
+    python scripts/02_analyze.py --peaks data/lcms/P001_peaks.csv
+"""
+
+from __future__ import annotations
+
+import argparse
+import sys
+from pathlib import Path
+
+import pandas as pd
+
+ROOT = Path(__file__).resolve().parents[1]
+sys.path.insert(0, str(ROOT / "src"))
+
+from d2b import analysis, lcms, plots, report  # noqa: E402
+
+
+def main() -> None:
+    ap = argparse.ArgumentParser(description=__doc__)
+    ap.add_argument("--processed", default=ROOT / "data/processed", type=Path)
+    ap.add_argument("--peaks", type=Path, help="CSV de picos con el esquema canonico")
+    ap.add_argument("--simulate", action="store_true",
+                    help="genera picos sinteticos para probar el pipeline entero")
+    ap.add_argument("--value", default="area_pct",
+                    choices=["area_pct", "product_area", "dr"])
+    ap.add_argument("--z-threshold", type=float, default=2.0)
+    ap.add_argument("--mz-tol", type=float, default=0.4)
+    ap.add_argument("--outdir", default=ROOT / "reports", type=Path)
+    args = ap.parse_args()
+
+    reagents = pd.read_csv(args.processed / "reagents.csv")
+    reactions = pd.read_csv(args.processed / "reactions.csv")
+    wells = pd.read_csv(args.processed / "wells.csv")
+    fmt = int(wells["plate_format"].iloc[0])
+
+    if args.simulate:
+        peaks = lcms.simulate_peaks(reactions, reagents, wells)
+        source = "DATOS SIMULADOS"
+        print("! Usando picos SIMULADOS: sirven para validar el pipeline, no para concluir.")
+    elif args.peaks:
+        peaks = lcms.read_peaks(args.peaks)
+        source = args.peaks.name
+    else:
+        ap.error("Indica --peaks <csv> o --simulate")
+
+    assigned = lcms.assign_peaks(peaks, reactions, mz_tol=args.mz_tol)
+    n_assigned = (assigned["species"] != "unassigned").sum()
+    print(f"Picos: {len(assigned)}  asignados a una especie: {n_assigned}")
+
+    results = analysis.build_results(assigned, reactions, wells, reagents)
+    results = analysis.add_residuals(results, value=args.value)
+    results = analysis.call_hits(results, value=args.value, z_threshold=args.z_threshold)
+
+    qc = analysis.plate_qc(results, value=args.value)
+    amine_summary = analysis.reagent_summary(results, "amine", args.value)
+    boron_summary = analysis.reagent_summary(results, "boron", args.value)
+    corr = pd.concat(
+        [analysis.descriptor_correlations(results, reagents, f, args.value)
+         for f in ("amine", "boron")],
+        ignore_index=True,
+    )
+
+    args.processed.mkdir(parents=True, exist_ok=True)
+    assigned.to_csv(args.processed / "peaks_assigned.csv", index=False)
+    results.to_csv(args.processed / "results_long.csv", index=False)
+    qc.to_csv(args.processed / "qc.csv", index=False)
+
+    figdir = args.outdir / "figuras"
+    figures = {
+        "heatmap": plots.plate_heatmap(results, figdir, value=args.value, fmt=fmt),
+        "marginals": plots.marginal_bars(results, figdir, value=args.value),
+        "residuals": plots.residual_heatmap(results, figdir, fmt=fmt),
+        "dr": plots.dr_heatmap(results, figdir, fmt=fmt),
+        "qc": plots.qc_panels(results, figdir, value=args.value),
+        "descriptors": plots.descriptor_bars(corr, figdir),
+        "struct_amine": plots.structure_grid(reagents, figdir, "amine"),
+        "struct_boron": plots.structure_grid(reagents, figdir, "boron"),
+    }
+
+    out = report.build_report(
+        results=results, qc=qc, amine_summary=amine_summary,
+        boron_summary=boron_summary, corr=corr, figures=figures,
+        reagents=reagents, out_path=args.outdir / "informe.html",
+        plate_id=str(results["plate_id"].iloc[0]), value=args.value,
+        data_source=source,
+    )
+
+    print(f"\nFiguras: {figdir}")
+    print(f"Informe: {out}")
+    flagged = qc[qc["flag"]]
+    if not flagged.empty:
+        print("\nAvisos de QC:")
+        for rec in flagged.to_dict("records"):
+            print(f"  - {rec['check']} = {rec['value']:.3g}: {rec['note']}")
+
+
+if __name__ == "__main__":
+    main()
