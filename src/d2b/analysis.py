@@ -1,4 +1,4 @@
-"""Normalizacion, relacion diastereomerica, modelo aditivo y QC de placa."""
+"""Normalisation, diastereomeric ratio, additive model and plate QC."""
 
 from __future__ import annotations
 
@@ -17,18 +17,18 @@ def build_results(
     reactions: pd.DataFrame,
     wells: pd.DataFrame | None = None,
     reagents: pd.DataFrame | None = None,
+    stoich: pd.DataFrame | None = None,
     product_species: tuple[str, ...] = ("product",),
 ) -> pd.DataFrame:
-    """Una fila por reaccion: area de producto, %area UV, dr y metadatos.
+    """One row per reaction: product area, UV area %, dr and metadata.
 
-    OJO con la interpretacion de %area UV en este screening: el azucar no
-    es UV-activo, asi que el area total del cromatograma no representa el
-    balance de materia. El %area es una medida RELATIVA fiable para
-    comparar pocillos que comparten el mismo boronico (misma columna),
-    y hay que tomarla con cautela al comparar boronicos distintos entre
-    si, porque cambia el coeficiente de extincion. La columna
-    `uv_comparable` marca los casos en que el cromoforo cambia al
-    reaccionar (alquenil/alquinil-boronicos) y la comparacion es peor.
+    Read UV area % carefully in this screen: the sugar is not UV active,
+    so total chromatogram area is not a mass balance. UV area % is a
+    reliable RELATIVE measure between wells sharing the same boron reagent
+    (same column), and should be treated with care when comparing
+    different boron reagents, whose extinction coefficients differ. The
+    `uv_comparable` column flags cases where the chromophore itself
+    changes on reaction, where the comparison is weakest.
     """
     is_product = peaks["species"].isin(product_species)
 
@@ -41,11 +41,9 @@ def build_results(
             rt_major=("rt_min", "first"),
         )
     )
-    tot = peaks.groupby(KEYS).agg(
-        total_area=("area_uv", "sum"), n_peaks=("area_uv", "size")
-    )
+    tot = peaks.groupby(KEYS).agg(total_area=("area_uv", "sum"), n_peaks=("area_uv", "size"))
 
-    # dr: dos mayores picos de producto, mayor/menor
+    # dr: two largest product peaks, major/minor
     dr = (
         peaks[is_product]
         .sort_values("area_uv", ascending=False)
@@ -66,15 +64,24 @@ def build_results(
             how="left",
         )
 
+    if stoich is not None and not stoich.empty:
+        drop = [c for c in stoich.columns if c in res.columns and c not in KEYS]
+        res = res.merge(stoich.drop(columns=drop), on=KEYS, how="left")
+        if "theoretical_product_umol" in res:
+            # Explicitly a proxy: it scales the theoretical amount by UV
+            # area %, which is NOT a conversion unless every species in the
+            # chromatogram shares the product's extinction coefficient.
+            res["est_product_umol_proxy"] = (
+                res["theoretical_product_umol"] * res["area_pct"] / 100.0
+            )
+
     res["row"] = res["well"].map(lambda w: plates.parse_well(w)[0])
     res["col"] = res["well"].map(lambda w: plates.parse_well(w)[1])
     res["row_label"] = res["row"].map(plates.row_label)
 
     if reagents is not None and "migrating_class" in reagents.columns:
         chromo = reagents.set_index("reagent_id")["migrating_class"].to_dict()
-        res["uv_comparable"] = res["boron"].map(
-            lambda b: chromo.get(b) in ("aryl", "heteroaryl")
-        )
+        res["uv_comparable"] = res["boron"].map(lambda b: chromo.get(b) in ("aryl", "heteroaryl"))
     return res
 
 
@@ -85,12 +92,12 @@ def median_polish(
     col_factor: str = "boron",
     n_iter: int = 20,
 ) -> pd.DataFrame:
-    """Modelo aditivo robusto: valor ~ global + efecto(amina) + efecto(boronico).
+    """Robust additive model: value ~ grand + effect(amine) + effect(boron).
 
-    El residuo es lo interesante del screening: un pocillo alto solo
-    porque su amina y su boronico son buenos por separado NO es un
-    hallazgo. Un residuo grande y positivo si lo es: indica sinergia
-    especifica de esa combinacion concreta.
+    The residual is the interesting part of a screen: a well that is high
+    only because its amine and its boron reagent are each good on their
+    own is NOT a finding. A large positive residual is: it points to
+    synergy specific to that particular combination.
     """
     mat = results.pivot_table(index=row_factor, columns=col_factor, values=value)
     resid = mat.to_numpy(dtype=float).copy()
@@ -140,7 +147,7 @@ def add_residuals(results: pd.DataFrame, value: str = "area_pct", **kw) -> pd.Da
 
 
 def robust_z(series: pd.Series) -> pd.Series:
-    """z robusto (mediana / MAD). Sin controles en placa, es la referencia."""
+    """Robust z (median / MAD). With no plate controls, this is the reference."""
     med = series.median()
     mad = (series - med).abs().median()
     scale = 1.4826 * mad
@@ -149,7 +156,9 @@ def robust_z(series: pd.Series) -> pd.Series:
     return (series - med) / scale
 
 
-def call_hits(results: pd.DataFrame, value: str = "area_pct", z_threshold: float = 2.0) -> pd.DataFrame:
+def call_hits(
+    results: pd.DataFrame, value: str = "area_pct", z_threshold: float = 2.0
+) -> pd.DataFrame:
     out = results.copy()
     out["z_robust"] = robust_z(out[value])
     if "residual" in out:
@@ -160,31 +169,31 @@ def call_hits(results: pd.DataFrame, value: str = "area_pct", z_threshold: float
 
 
 def plate_qc(results: pd.DataFrame, value: str = "area_pct") -> pd.DataFrame:
-    """Chequeos de artefactos de placa. Sin controles, son los que hay."""
+    """Plate-artefact checks. With no controls on the plate, these are what exist."""
     checks = []
     v = results[value]
 
     def add(name, stat, note, flag):
         checks.append({"check": name, "value": stat, "note": note, "flag": flag})
 
-    add("n_wells", len(results), "pocillos con resultado", False)
-    add("n_missing_value", int(v.isna().sum()), f"sin {value} calculable", bool(v.isna().any()))
-    add("median", float(v.median()), f"{value} mediana de placa", False)
+    add("n_wells", len(results), "wells with a result", False)
+    add("n_missing_value", int(v.isna().sum()), f"no {value} computable", bool(v.isna().any()))
+    add("median", float(v.median()), f"plate median {value}", False)
     add(
         "robust_cv_pct",
         float(100 * 1.4826 * (v - v.median()).abs().median() / (v.median() or np.nan)),
-        "dispersion robusta de la placa",
+        "robust spread across the plate",
         False,
     )
 
-    # gradientes sistematicos: correlacion del valor con indice de fila/columna
+    # systematic gradients: value correlated with row/column index
     for axis in ("row", "col"):
         sub = results[[axis, value]].dropna()
         r = sub[axis].corr(sub[value], method="spearman") if len(sub) > 2 else np.nan
         add(
             f"{axis}_gradient_rho",
             float(r),
-            f"Spearman {value} vs {axis}; |rho|>0.3 sugiere deriva sistematica",
+            f"Spearman {value} vs {axis}; |rho|>0.3 suggests systematic drift",
             bool(abs(r) > 0.3) if pd.notna(r) else False,
         )
 
@@ -194,18 +203,18 @@ def plate_qc(results: pd.DataFrame, value: str = "area_pct") -> pd.DataFrame:
         add(
             "edge_minus_inner",
             float(edge - inner),
-            "mediana borde - mediana interior (evaporacion)",
+            "edge median - interior median (evaporation)",
             bool(abs(edge - inner) > 0.2 * (inner or 1)),
         )
 
-    for col, label in (("precipitate", "precipitado"), ("small_precipitate", "precipitado leve")):
+    for col, label in (("precipitate", "precipitate"), ("small_precipitate", "light precipitate")):
         if col in results and results[col].any():
             with_p = results.loc[results[col], value].median()
             without = results.loc[~results[col], value].median()
             add(
                 f"{col}_effect",
                 float(with_p - without),
-                f"mediana con {label} - sin el",
+                f"median with {label} - median without",
                 bool(abs(with_p - without) > 0.2 * (without or 1)),
             )
 
@@ -213,16 +222,14 @@ def plate_qc(results: pd.DataFrame, value: str = "area_pct") -> pd.DataFrame:
         add(
             "wells_without_product",
             int((results["n_product_peaks"] == 0).sum()),
-            "pocillos sin pico asignado al producto",
+            "wells with no peak assigned to the product",
             False,
         )
     return pd.DataFrame(checks)
 
 
-def reagent_summary(
-    results: pd.DataFrame, factor: str, value: str = "area_pct"
-) -> pd.DataFrame:
-    """Rendimiento marginal por reactivo: que amina/boronico funciona en general."""
+def reagent_summary(results: pd.DataFrame, factor: str, value: str = "area_pct") -> pd.DataFrame:
+    """Marginal performance per reagent: which amine/boron reagent works overall."""
     g = results.groupby(factor)
     out = g.agg(
         n=(value, "size"),
@@ -247,10 +254,10 @@ def descriptor_correlations(
         "rotatable_bonds", "calc_mw", "fraction_csp3", "ewg_count", "edg_count",
     ),
 ) -> pd.DataFrame:
-    """Correlacion de Spearman entre descriptores del reactivo y rendimiento.
+    """Spearman correlation between reagent descriptors and performance.
 
-    Con 8 u 12 niveles esto es exploratorio: sugiere tendencias
-    ("los boronicos electron-ricos van mejor"), no las demuestra.
+    With 8 or 12 levels this is exploratory: it suggests trends
+    ("electron-rich boronic acids do better"), it does not establish them.
     """
     merged = results.merge(
         reagents.add_prefix("rg_"), left_on=factor, right_on="rg_reagent_id", how="left"

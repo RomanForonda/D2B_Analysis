@@ -1,18 +1,19 @@
-"""Ingesta de picos de LC-MS y asignacion de especies.
+"""LC-MS peak ingestion and species assignment.
 
-ESQUEMA CANONICO (data/lcms/*.csv). Es lo unico que hay que producir
-desde el software del equipo; todo lo de aguas abajo parte de aqui:
+CANONICAL SCHEMA (data/lcms/*.csv). This is the only thing you have to
+produce from the instrument software; everything downstream starts here:
 
-    plate_id, well, peak_id, rt_min, area_uv, wavelength_nm, mz_observed
+    plate_id, well, reaction_id, peak_id, rt_min, area_uv, wavelength_nm, mz_observed
 
-  - reaction_id es opcional (por defecto R1): al meter varias reacciones
-    por pocillo, basta con rellenarlo.
-  - mz_observed es opcional: sin el, la asignacion cae a ventana de tR.
-  - una fila por PICO, no por pocillo. Los dos diastereomeros son dos
-    filas con la misma especie asignada.
+  - reaction_id is optional (defaults to R1): when you start running
+    several reactions per well, just fill it in.
+  - mz_observed is optional; without it, assignment falls back to an
+    retention-time window.
+  - One row per PEAK, not per well. The two diastereomers are two rows
+    assigned to the same species.
 
-Cuando tengas el export real del equipo, lo unico que hay que escribir es
-una funcion que lo traduzca a estas columnas; `read_peaks` ya valida.
+When you have the real instrument export, the only code to write is a
+function translating it into these columns; `read_peaks` already validates.
 """
 
 from __future__ import annotations
@@ -35,8 +36,8 @@ PEAK_COLUMNS = [
     "mz_observed",
 ]
 
-# Especies que se buscan en cada pocillo, en orden de prioridad de
-# asignacion. La clave es la columna de masa esperada en reactions.csv.
+# Species searched for in each well, in assignment priority order. The
+# value is the expected-mass column in reactions.csv.
 SPECIES_MASSES = {
     "product": "mz_M+H",
     "product_-H2O": "mz_M+H_-H2O",
@@ -46,7 +47,7 @@ SPECIES_MASSES = {
 
 
 def write_template(reactions: pd.DataFrame, path: str | Path, peaks_per_well: int = 2) -> Path:
-    """CSV vacio con una fila por pocillo y pico para rellenar a mano."""
+    """Empty CSV with one row per well and peak, ready to fill in by hand."""
     rows = []
     for rec in reactions.to_dict("records"):
         for i in range(peaks_per_well):
@@ -79,7 +80,7 @@ def read_peaks(path: str | Path) -> pd.DataFrame:
     df = pd.read_csv(path)
     missing = {"plate_id", "well", "area_uv"} - set(df.columns)
     if missing:
-        raise ValueError(f"Faltan columnas obligatorias en {path}: {sorted(missing)}")
+        raise ValueError(f"Required columns missing from {path}: {sorted(missing)}")
     if "reaction_id" not in df:
         df["reaction_id"] = "R1"
     df["reaction_id"] = df["reaction_id"].fillna("R1")
@@ -93,11 +94,11 @@ def read_peaks(path: str | Path) -> pd.DataFrame:
 def assign_peaks(
     peaks: pd.DataFrame, reactions: pd.DataFrame, mz_tol: float = 0.4
 ) -> pd.DataFrame:
-    """Asigna cada pico a una especie por masa y etiqueta los diastereomeros.
+    """Assign each peak to a species by mass and label the diastereomers.
 
-    Dos picos asignados a la misma especie en el mismo pocillo se
-    etiquetan d1/d2 por orden de tiempo de retencion, que es justo el par
-    de diastereomeros que genera esta reaccion.
+    Two peaks assigned to the same species in the same well are labelled
+    d1/d2 by retention time, which is exactly the diastereomer pair this
+    reaction produces.
     """
     keys = ["plate_id", "well", "reaction_id"]
     expected = reactions.set_index(keys)
@@ -131,14 +132,12 @@ def assign_peaks(
     df["mz_delta"] = delta
 
     df = df.sort_values(keys + ["rt_min"])
-    df["diastereomer"] = (
-        df.groupby(keys + ["species"]).cumcount().add(1).map(lambda i: f"d{i}")
-    )
+    df["diastereomer"] = df.groupby(keys + ["species"]).cumcount().add(1).map(lambda i: f"d{i}")
     df.loc[df["species"] == "unassigned", "diastereomer"] = ""
     return df
 
 
-# ------------------------------------------------------------------ simulacion
+# ------------------------------------------------------------------ simulation
 
 
 def simulate_peaks(
@@ -147,12 +146,11 @@ def simulate_peaks(
     wells: pd.DataFrame | None = None,
     seed: int = 7,
 ) -> pd.DataFrame:
-    """Genera un set de picos sintetico pero quimicamente plausible.
+    """Generate a synthetic but chemically plausible peak set.
 
-    Sirve para validar TODO el pipeline (normalizacion, QC, graficas,
-    informe) antes de tener datos reales. Incorpora a proposito un
-    gradiente de columna y un efecto borde, para comprobar que el modulo
-    de QC los detecta.
+    Used to exercise the WHOLE pipeline (normalisation, QC, figures,
+    report) before real data exists. It deliberately bakes in a column
+    gradient and an edge effect, so the QC module can be seen catching them.
     """
     rng = np.random.default_rng(seed)
     info = reagents.set_index("reagent_id")
@@ -180,8 +178,8 @@ def simulate_peaks(
         score += 0.04 * float(boron.get("edg_count") or 0)
         score -= 0.03 * float(boron.get("ewg_count") or 0)
 
-        r, c = plates.parse_well(rec["well"])
-        score -= 0.010 * c  # gradiente de columna artificial (lo detecta el QC)
+        _, c = plates.parse_well(rec["well"])
+        score -= 0.010 * c  # artificial column gradient (QC should catch it)
         if well_info is not None and rec["well"] in well_info.index:
             w = well_info.loc[rec["well"]]
             if w.get("is_edge"):
@@ -195,8 +193,6 @@ def simulate_peaks(
         total = 1_000_000 * rng.uniform(0.85, 1.15)
         prod_area = total * conv
         dr = float(np.clip(rng.normal(2.2, 0.9), 1.0, 9.0))
-        a1 = prod_area * dr / (1 + dr)
-        a2 = prod_area / (1 + dr)
         rt = 3.0 + 2.5 * rng.random()
 
         base = {
@@ -206,11 +202,13 @@ def simulate_peaks(
             "wavelength_nm": 254,
         }
         rows += [
-            {**base, "peak_id": "p1", "rt_min": round(rt, 3), "area_uv": round(a1),
+            {**base, "peak_id": "p1", "rt_min": round(rt, 3),
+             "area_uv": round(prod_area * dr / (1 + dr)),
              "mz_observed": round(rec["mz_M+H"] + rng.normal(0, 0.05), 4)},
-            {**base, "peak_id": "p2", "rt_min": round(rt + 0.35, 3), "area_uv": round(a2),
+            {**base, "peak_id": "p2", "rt_min": round(rt + 0.35, 3),
+             "area_uv": round(prod_area / (1 + dr)),
              "mz_observed": round(rec["mz_M+H"] + rng.normal(0, 0.05), 4)},
-            # boronico residual: mismo cromoforo, sirve de referencia interna
+            # residual boron reagent: same chromophore, an internal reference
             {**base, "peak_id": "p0", "rt_min": round(rt - 1.2, 3),
              "area_uv": round(total * (1 - conv)), "mz_observed": np.nan},
         ]

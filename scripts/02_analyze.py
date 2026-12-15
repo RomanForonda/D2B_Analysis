@@ -1,6 +1,6 @@
-"""Paso 2: picos de LC-MS -> resultados, QC, figuras e informe HTML.
+"""Step 2: LC-MS peaks -> results, QC, figures and HTML report.
 
-    python scripts/02_analyze.py --simulate          # datos sinteticos de prueba
+    python scripts/02_analyze.py --simulate          # synthetic test data
     python scripts/02_analyze.py --peaks data/lcms/P001_peaks.csv
 """
 
@@ -15,17 +15,25 @@ import pandas as pd
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT / "src"))
 
-from d2b import analysis, lcms, plots, report  # noqa: E402
+from d2b import analysis, lcms, plots, report, stoich  # noqa: E402
+
+
+def _load_conditions(path: Path) -> dict:
+    if not path.exists():
+        return {}
+    df = pd.read_csv(path)
+    if df.empty:
+        return {}
+    return dict(zip(df["parameter"], df["value"]))
 
 
 def main() -> None:
     ap = argparse.ArgumentParser(description=__doc__)
     ap.add_argument("--processed", default=ROOT / "data/processed", type=Path)
-    ap.add_argument("--peaks", type=Path, help="CSV de picos con el esquema canonico")
+    ap.add_argument("--peaks", type=Path, help="peak CSV in the canonical schema")
     ap.add_argument("--simulate", action="store_true",
-                    help="genera picos sinteticos para probar el pipeline entero")
-    ap.add_argument("--value", default="area_pct",
-                    choices=["area_pct", "product_area", "dr"])
+                    help="generate synthetic peaks to exercise the whole pipeline")
+    ap.add_argument("--value", default="area_pct", choices=["area_pct", "product_area", "dr"])
     ap.add_argument("--z-threshold", type=float, default=2.0)
     ap.add_argument("--mz-tol", type=float, default=0.4)
     ap.add_argument("--outdir", default=ROOT / "reports", type=Path)
@@ -34,23 +42,26 @@ def main() -> None:
     reagents = pd.read_csv(args.processed / "reagents.csv")
     reactions = pd.read_csv(args.processed / "reactions.csv")
     wells = pd.read_csv(args.processed / "wells.csv")
+    conditions = _load_conditions(args.processed / "conditions.csv")
+    st_path = args.processed / "stoichiometry.csv"
+    st = pd.read_csv(st_path) if st_path.exists() else None
     fmt = int(wells["plate_format"].iloc[0])
 
     if args.simulate:
         peaks = lcms.simulate_peaks(reactions, reagents, wells)
-        source = "DATOS SIMULADOS"
-        print("! Usando picos SIMULADOS: sirven para validar el pipeline, no para concluir.")
+        source = "SIMULATED DATA"
+        print("! Using SIMULATED peaks: good for validating the pipeline, not for conclusions.")
     elif args.peaks:
         peaks = lcms.read_peaks(args.peaks)
         source = args.peaks.name
     else:
-        ap.error("Indica --peaks <csv> o --simulate")
+        ap.error("Pass --peaks <csv> or --simulate")
 
     assigned = lcms.assign_peaks(peaks, reactions, mz_tol=args.mz_tol)
-    n_assigned = (assigned["species"] != "unassigned").sum()
-    print(f"Picos: {len(assigned)}  asignados a una especie: {n_assigned}")
+    print(f"Peaks: {len(assigned)}  assigned to a species: "
+          f"{(assigned['species'] != 'unassigned').sum()}")
 
-    results = analysis.build_results(assigned, reactions, wells, reagents)
+    results = analysis.build_results(assigned, reactions, wells, reagents, st)
     results = analysis.add_residuals(results, value=args.value)
     results = analysis.call_hits(results, value=args.value, z_threshold=args.z_threshold)
 
@@ -63,18 +74,28 @@ def main() -> None:
         ignore_index=True,
     )
 
+    solvent_cols = stoich.solvent_columns(results)
+    solvent_var = stoich.solvent_variation(results) if solvent_cols else None
+    confounding = (
+        pd.concat([stoich.confounded_with(results, f) for f in ("amine", "boron")],
+                  ignore_index=True)
+        if solvent_cols else None
+    )
+
     args.processed.mkdir(parents=True, exist_ok=True)
     assigned.to_csv(args.processed / "peaks_assigned.csv", index=False)
     results.to_csv(args.processed / "results_long.csv", index=False)
     qc.to_csv(args.processed / "qc.csv", index=False)
 
-    figdir = args.outdir / "figuras"
+    figdir = args.outdir / "figures"
     figures = {
         "heatmap": plots.plate_heatmap(results, figdir, value=args.value, fmt=fmt),
         "marginals": plots.marginal_bars(results, figdir, value=args.value),
         "residuals": plots.residual_heatmap(results, figdir, fmt=fmt),
         "dr": plots.dr_heatmap(results, figdir, fmt=fmt),
         "qc": plots.qc_panels(results, figdir, value=args.value),
+        "solvent": (plots.solvent_panels(results, figdir, solvent_cols, args.value)
+                    if solvent_cols else None),
         "descriptors": plots.descriptor_bars(corr, figdir),
         "struct_amine": plots.structure_grid(reagents, figdir, "amine"),
         "struct_boron": plots.structure_grid(reagents, figdir, "boron"),
@@ -83,16 +104,17 @@ def main() -> None:
     out = report.build_report(
         results=results, qc=qc, amine_summary=amine_summary,
         boron_summary=boron_summary, corr=corr, figures=figures,
-        reagents=reagents, out_path=args.outdir / "informe.html",
+        reagents=reagents, out_path=args.outdir / "report.html",
         plate_id=str(results["plate_id"].iloc[0]), value=args.value,
-        data_source=source,
+        data_source=source, conditions=conditions,
+        solvent_variation=solvent_var, confounding=confounding,
     )
 
-    print(f"\nFiguras: {figdir}")
-    print(f"Informe: {out}")
+    print(f"\nFigures: {figdir}")
+    print(f"Report:  {out}")
     flagged = qc[qc["flag"]]
     if not flagged.empty:
-        print("\nAvisos de QC:")
+        print("\nQC warnings:")
         for rec in flagged.to_dict("records"):
             print(f"  - {rec['check']} = {rec['value']:.3g}: {rec['note']}")
 

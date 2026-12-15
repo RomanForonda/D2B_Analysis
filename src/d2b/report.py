@@ -1,4 +1,4 @@
-"""Informe HTML autocontenido (las figuras van embebidas en base64)."""
+"""Self-contained HTML report (figures embedded as base64)."""
 
 from __future__ import annotations
 
@@ -24,6 +24,7 @@ p  { margin:6px 0 14px; max-width:78ch; }
 .callout { border-left:3px solid #257de0; background:#f6faff; padding:12px 16px;
   margin:18px 0; border-radius:0 6px 6px 0; }
 .callout.warn { border-left-color:#f2a600; background:#fffaf0; }
+.callout ul { margin:8px 0 0 18px; padding:0; }
 figure { margin:18px 0 8px; }
 figure img { max-width:100%; height:auto; display:block; border-radius:6px; }
 figcaption { color:#666; font-size:12.5px; margin-top:8px; }
@@ -38,13 +39,31 @@ tbody tr:hover { background:#fafafa; }
   font-weight:600; }
 .ok   { background:#e6f6ea; color:#0b6b22; }
 .flag { background:#fff2d9; color:#8a5a00; }
+.cards { display:flex; flex-wrap:wrap; gap:10px; margin:14px 0 20px; }
+.card { border:1px solid #e8e8e8; border-radius:8px; padding:10px 14px; min-width:140px; }
+.card .k { color:#666; font-size:12px; }
+.card .v { font-size:19px; font-variant-numeric:tabular-nums; margin-top:2px; }
 footer { color:#666; font-size:12.5px; margin-top:56px; padding-top:16px;
   border-top:1px solid #e8e8e8; }
 code { background:#f4f4f4; padding:1px 5px; border-radius:4px; font-size:12.5px; }
 """
 
+CONDITION_LABELS = {
+    "total_volume_ul": ("Reaction volume", "µL"),
+    "makeup_solvent": ("Make-up solvent", ""),
+    "temperature_c": ("Temperature", "°C"),
+    "time_h": ("Time", "h"),
+    "atmosphere": ("Atmosphere", ""),
+    "stirring": ("Stirring", ""),
+    "seal": ("Plate seal", ""),
+    "operator": ("Operator", ""),
+    "date": ("Date", ""),
+}
 
-def _img(path: str | Path, caption: str = "") -> str:
+
+def _img(path: str | Path | None, caption: str = "") -> str:
+    if path is None:
+        return ""
     path = Path(path)
     if not path.exists():
         return ""
@@ -53,25 +72,23 @@ def _img(path: str | Path, caption: str = "") -> str:
     return f'<figure><img alt="{caption}" src="data:image/png;base64,{b64}">{cap}</figure>'
 
 
-def _table(df: pd.DataFrame, float_fmt: str = "{:.2f}", max_rows: int | None = None) -> str:
+def _table(df: pd.DataFrame | None, float_fmt: str = "{:.2f}", max_rows: int | None = None) -> str:
     if df is None or df.empty:
-        return "<p class='note'>Sin datos.</p>"
+        return "<p class='note'>No data.</p>"
     d = df.head(max_rows) if max_rows else df
     num = {c for c in d.columns if pd.api.types.is_numeric_dtype(d[c])
            and not pd.api.types.is_bool_dtype(d[c])}
-    head = "".join(
-        f"<th class='num'>{c}</th>" if c in num else f"<th>{c}</th>" for c in d.columns
-    )
+    head = "".join(f"<th class='num'>{c}</th>" if c in num else f"<th>{c}</th>" for c in d.columns)
     body = []
     for rec in d.to_dict("records"):
         cells = []
         for c in d.columns:
             v = rec[c]
-            if c in num and pd.notna(v):
+            if isinstance(v, bool):
+                cells.append(f"<td>{'yes' if v else '–'}</td>")
+            elif c in num and pd.notna(v):
                 cells.append(f"<td class='num'>{float_fmt.format(v)}</td>"
                              if isinstance(v, float) else f"<td class='num'>{v}</td>")
-            elif isinstance(v, bool):
-                cells.append(f"<td>{'si' if v else '-'}</td>")
             else:
                 cells.append(f"<td>{'' if pd.isna(v) else v}</td>")
         body.append("<tr>" + "".join(cells) + "</tr>")
@@ -84,13 +101,29 @@ def _qc_table(qc: pd.DataFrame) -> str:
     for rec in qc.to_dict("records"):
         v = rec["value"]
         v = f"{v:.2f}" if isinstance(v, float) else v
-        pill = ("<span class='pill flag'>revisar</span>" if rec["flag"]
+        pill = ("<span class='pill flag'>review</span>" if rec["flag"]
                 else "<span class='pill ok'>ok</span>")
         rows.append(f"<tr><td>{rec['check']}</td><td class='num'>{v}</td>"
                     f"<td>{pill}</td><td class='note'>{rec['note']}</td></tr>")
-    return ("<div class='tablewrap'><table><thead><tr><th>Chequeo</th>"
-            "<th class='num'>Valor</th><th>Estado</th><th>Interpretacion</th></tr>"
+    return ("<div class='tablewrap'><table><thead><tr><th>Check</th>"
+            "<th class='num'>Value</th><th>Status</th><th>Interpretation</th></tr>"
             f"</thead><tbody>{''.join(rows)}</tbody></table></div>")
+
+
+def _condition_cards(conditions: dict) -> str:
+    if not conditions:
+        return ("<div class='callout warn'><b>No reaction conditions in the workbook.</b> "
+                "Add a <code>Conditions</code> block (total volume, temperature, time, "
+                "make-up solvent) and a <code>V (uL)</code> column to each reagent block, "
+                "and this section will fill in with in-well concentrations, equivalents "
+                "and theoretical yields.</div>")
+    cards = []
+    for key, value in conditions.items():
+        label, unit = CONDITION_LABELS.get(key, (key.replace("_", " ").capitalize(), ""))
+        shown = f"{value:g}" if isinstance(value, float) else value
+        cards.append(f"<div class='card'><div class='k'>{label}</div>"
+                     f"<div class='v'>{shown} {unit}</div></div>")
+    return f"<div class='cards'>{''.join(cards)}</div>"
 
 
 def build_report(
@@ -106,118 +139,152 @@ def build_report(
     plate_id: str,
     value: str = "area_pct",
     data_source: str = "",
+    conditions: dict | None = None,
+    solvent_variation: pd.DataFrame | None = None,
+    confounding: pd.DataFrame | None = None,
 ) -> Path:
+    conditions = conditions or {}
     n = len(results)
     hits = results[results.get("hit", False) == True] if "hit" in results else pd.DataFrame()
     syn = (results[results.get("synergy_hit", False) == True]
            if "synergy_hit" in results else pd.DataFrame())
 
-    hit_cols = [c for c in ["well", "amine", "boron", value, "dr", "z_robust",
-                            "residual", "product_formula", "product_mw"]
+    hit_cols = [c for c in ["well", "amine", "boron", value, "dr", "z_robust", "residual",
+                            "product_formula", "product_mw", "theoretical_product_umol"]
                 if c in results.columns]
     top = results.sort_values(value, ascending=False)[hit_cols]
     syn_top = (syn.sort_values("residual", ascending=False)[hit_cols]
                if not syn.empty else pd.DataFrame())
+
+    stoich_cols = [c for c in ["well", "amine", "boron", "total_volume_ul", "limiting_reagent",
+                               "limiting_umol", "theoretical_product_umol",
+                               "theoretical_product_mM", "theoretical_product_mass_mg",
+                               "solvent_profile"] if c in results.columns]
+    stoich_table = results[stoich_cols] if len(stoich_cols) > 3 else pd.DataFrame()
 
     flagged = qc[qc["flag"]]
     flag_html = ""
     if not flagged.empty:
         items = "".join(f"<li><b>{r['check']}</b>: {r['note']}</li>"
                         for r in flagged.to_dict("records"))
-        flag_html = (f"<div class='callout warn'><b>Avisos de calidad de placa</b>"
+        flag_html = (f"<div class='callout warn'><b>Plate quality warnings</b>"
                      f"<ul>{items}</ul></div>")
 
     uv_note = ""
     if "uv_comparable" in results and (~results["uv_comparable"]).any():
         bad = sorted(results.loc[~results["uv_comparable"], "boron"].unique())
         uv_note = (
-            "<div class='callout warn'><b>Cuidado al comparar entre boronicos.</b> "
-            "El azucar no es UV-activo, asi que el %area UV descansa en el cromoforo "
-            "que aporta el reactivo de boro. En "
-            f"<code>{', '.join(bad)}</code> ese cromoforo cambia al reaccionar "
-            "(alquenilo conjugado con boro frente a alquilo/alquenilo aislado en el "
-            "producto), de modo que su %area no es directamente comparable con el de "
-            "los boronicos arilicos. Dentro de una misma columna la comparacion si "
-            "es valida.</div>"
+            "<div class='callout warn'><b>Care when comparing across boron reagents.</b> "
+            "The sugar is not UV active, so UV area % rests on the chromophore contributed "
+            f"by the boron reagent. In <code>{', '.join(bad)}</code> that chromophore "
+            "changes on reaction (alkenyl conjugated to boron in the reagent, isolated "
+            "alkyl/alkenyl in the product), so their UV area % is not directly comparable "
+            "with the aryl boronic acids. Within a single column the comparison holds.</div>"
+        )
+
+    solvent_note = ""
+    if confounding is not None and not confounding.empty and confounding["confounded"].any():
+        worst = confounding[confounding["confounded"]].iloc[0]
+        solvent_note = (
+            "<div class='callout warn'><b>Solvent make-up tracks the screening axis.</b> "
+            f"The {worst['solvent']} fraction varies by "
+            f"{worst['between_level_spread_pct']:.0f} percentage points between levels of "
+            f"<code>{worst['factor']}</code>, because the stock solutions are not all in the "
+            "same solvent. Part of what reads as a reagent effect may be a solvent effect. "
+            "Fixing it is a bench change, not an analysis one: bring the stocks to a common "
+            "solvent, or hold the final mixture constant with a make-up solvent.</div>"
         )
 
     html = f"""<!DOCTYPE html>
-<html lang="es"><head><meta charset="utf-8">
+<html lang="en"><head><meta charset="utf-8">
 <meta name="viewport" content="width=device-width,initial-scale=1">
 <title>Screening {plate_id} — Petasis borono-Mannich</title>
 <style>{CSS}</style></head><body><main>
 
 <h1>Screening {plate_id} — Petasis borono-Mannich</h1>
-<p class="sub">{n} reacciones · azucar constante · 8 aminas x 12 reactivos de boro ·
-generado el {dt.date.today().isoformat()}{' · ' + data_source if data_source else ''}</p>
+<p class="sub">{n} reactions · constant sugar · 8 amines x 12 boron reagents ·
+generated {dt.date.today().isoformat()}{' · ' + data_source if data_source else ''}</p>
 
 {flag_html}
 {uv_note}
+{solvent_note}
 
-<h2>1. Mapa de la placa</h2>
-<p>Conversion relativa pocillo a pocillo, con la geometria fisica de la placa.
-Cada fila es una amina y cada columna un reactivo de boro.</p>
-{_img(figures.get('heatmap'), 'Porcentaje de area UV asignada al producto de Petasis.')}
+<h2>1. Reaction conditions</h2>
+{_condition_cards(conditions)}
+{"<p>Per-well amounts derived from the stock concentrations and dispensed volumes. "
+ "The three-component coupling is 1:1:1, so the limiting reagent caps the product.</p>"
+ + _table(stoich_table, max_rows=12) if not stoich_table.empty else ""}
 
-<h2>2. Que reactivo funciona en general</h2>
-<p>Efectos marginales: la mediana de cada reactivo sobre todas sus parejas.
-Responde "que amina elegir", no "que combinacion es la mejor".</p>
-{_img(figures.get('marginals'), 'Mediana por reactivo con los pocillos individuales superpuestos.')}
-<h3>Aminas</h3>
+<h2>2. Plate map</h2>
+<p>Relative conversion well by well, in true plate geometry. Each row is an amine
+and each column a boron reagent.</p>
+{_img(figures.get('heatmap'), 'Percentage of UV area assigned to the Petasis product.')}
+
+<h2>3. Which reagent works overall</h2>
+<p>Marginal effects: each reagent's median across all its partners. This answers
+"which amine should I pick", not "which combination is best".</p>
+{_img(figures.get('marginals'), 'Median per reagent with the individual wells overlaid.')}
+<h3>Amines</h3>
 {_table(amine_summary)}
-<h3>Reactivos de boro</h3>
+<h3>Boron reagents</h3>
 {_table(boron_summary)}
 
-<h2>3. Sinergias especificas</h2>
-<p>Un pocillo alto porque su amina y su boronico son buenos por separado no es un
-hallazgo. Se ajusta un modelo aditivo robusto (median polish)
-<code>valor ~ global + efecto(amina) + efecto(boronico)</code> y se mira el residuo:
-lo que la combinacion concreta aporta por encima de lo esperado.</p>
-{_img(figures.get('residuals'), 'Residuos del modelo aditivo. Rojo: mejor de lo previsto; azul: peor.')}
-{"<h3>Combinaciones con sinergia positiva</h3>" + _table(syn_top, max_rows=15) if not syn_top.empty else ""}
+<h2>4. Specific synergies</h2>
+<p>A well that is high because its amine and its boron reagent are each good on
+their own is not a finding. A robust additive model (median polish)
+<code>value ~ grand + effect(amine) + effect(boron)</code> is fitted and the residual
+inspected: what that particular combination adds beyond expectation.</p>
+{_img(figures.get('residuals'), 'Additive-model residuals. Red: better than predicted; blue: worse.')}
+{"<h3>Combinations with positive synergy</h3>" + _table(syn_top, max_rows=15) if not syn_top.empty else ""}
 
-<h2>4. Diastereoselectividad</h2>
-<p>La reaccion crea un centro estereogenico nuevo sobre un sustrato ya quiral, de
-modo que cada pocillo da dos diastereomeros. La dr se calcula como el cociente de
-areas UV de los dos picos asignados al producto: al compartir cromoforo y
-coeficiente de extincion, es la magnitud <em>mas</em> fiable de todo el analisis.</p>
-{_img(figures.get('dr'), 'Relacion diastereomerica mayor:menor por pocillo.')}
+<h2>5. Diastereoselectivity</h2>
+<p>The reaction creates a new stereocentre on an already chiral substrate, so every
+well gives two diastereomers. dr is the ratio of UV areas of the two peaks assigned
+to the product: because they share a chromophore and an extinction coefficient, this
+is the <em>most</em> trustworthy quantity in the whole analysis.</p>
+{_img(figures.get('dr'), 'Major:minor diastereomeric ratio per well.')}
 
-<h2>5. Control de calidad</h2>
-<p>Esta placa no lleva controles, asi que todo lo de abajo es diagnostico interno:
-busca artefactos sistematicos que harian malinterpretar el mapa.</p>
-<div class="callout warn"><b>Limitacion de diseno, no del analisis.</b> En esta placa
-cada fila <em>es</em> una amina y cada columna <em>es</em> un boronico. Por tanto una
-deriva posicional (gradiente termico, evaporacion de borde, deriva del pipeteo por
-columnas) es matematicamente indistinguible de un efecto real del reactivo: el
-estadistico de gradiente de abajo detecta que existe la tendencia, pero no puede
-atribuirla. Las dos formas de romper esa confusion en placas futuras son
-<b>aleatorizar</b> la posicion de las combinaciones en la placa, o repetir unas pocas
-combinaciones en posiciones distintas como <b>replicas internas</b>; con 384 pocillos
-sobra sitio para lo segundo sin perder espacio de cribado.</div>
+<h2>6. Solvent composition</h2>
+<p>Stock solutions are not all in the same solvent, so the mixture in a well depends
+on which reagents it received.</p>
+{_table(solvent_variation) if solvent_variation is not None and not solvent_variation.empty else "<p class='note'>Needs dispensed volumes in the workbook.</p>"}
+{_img(figures.get('solvent'), 'Solvent make-up across the screening axis, and against performance.')}
+
+<h2>7. Quality control</h2>
+<p>This plate carries no controls, so everything below is internal diagnostics:
+it looks for systematic artefacts that would make the map misleading.</p>
+<div class="callout warn"><b>A design limitation, not an analysis one.</b> On this
+plate each row <em>is</em> an amine and each column <em>is</em> a boron reagent. A
+positional drift (thermal gradient, edge evaporation, column-wise dispensing drift)
+is therefore mathematically indistinguishable from a real reagent effect: the
+gradient statistic below detects that a trend exists, but cannot attribute it. The
+two ways to break that confound on future plates are to <b>randomise</b> where
+combinations sit on the plate, or to repeat a few combinations at different
+positions as <b>internal replicates</b>; at 384 wells there is room for the latter
+without giving up screening space.</div>
 {_qc_table(qc)}
-{_img(figures.get('qc'), 'Deriva por fila y columna, efecto borde y efecto del precipitado.')}
+{_img(figures.get('qc'), 'Row and column drift, edge effect and the effect of precipitate.')}
 
-<h2>6. Tendencias estructura-reactividad</h2>
-<p>Correlacion de los descriptores calculados con RDKit frente al rendimiento.
-Con 8 y 12 niveles esto genera hipotesis; no las confirma.</p>
-{_img(figures.get('descriptors'), 'Spearman rho entre descriptor del reactivo y % area UV.')}
+<h2>8. Structure-reactivity trends</h2>
+<p>Correlation of RDKit-computed descriptors against performance. With 8 and 12
+levels this generates hypotheses; it does not confirm them.</p>
+{_img(figures.get('descriptors'), 'Spearman rho between reagent descriptor and UV area %.')}
 {_table(corr, max_rows=14)}
 
-<h2>7. Ranking completo</h2>
-<p>{len(hits)} pocillos superan el umbral de hit (z robusto &ge; 2).</p>
+<h2>9. Full ranking</h2>
+<p>{len(hits)} wells clear the hit threshold (robust z &ge; 2).</p>
 {_table(top, max_rows=30)}
 
-<h2>8. Reactivos</h2>
-{_table(reagents[[c for c in ['role','reagent_id','name','cas','smiles','mw'] if c in reagents.columns]])}
-{_img(figures.get('struct_amine'), 'Aminas del screening.')}
-{_img(figures.get('struct_boron'), 'Reactivos de boro del screening.')}
+<h2>10. Reagents</h2>
+{_table(reagents[[c for c in ['role','reagent_id','name','cas','smiles','stock_conc','solvent','volume_ul','mw'] if c in reagents.columns]])}
+{_img(figures.get('struct_amine'), 'Amines used in the screen.')}
+{_img(figures.get('struct_boron'), 'Boron reagents used in the screen.')}
 
 <footer>
-Generado por el pipeline de <code>D2B_Analysis</code>. El producto esperado, su
-formula y sus m/z candidatos ([M+H]+, [M+Na]+, y las variantes -H2O / -2H2O por
-ciclacion) se enumeran con RDKit a partir de los SMILES del Excel de diseno.
-Los datos crudos de cada figura estan en <code>data/processed/results_long.csv</code>.
+Generated by the <code>D2B_Analysis</code> pipeline. Expected products, formulae and
+candidate m/z ([M+H]+, [M+Na]+, and the -H2O / -2H2O cyclisation variants) are
+enumerated with RDKit from the SMILES in the design workbook. Underlying data for
+every figure is in <code>data/processed/results_long.csv</code>.
 </footer>
 </main></body></html>"""
 

@@ -1,11 +1,11 @@
-"""Paleta y estilo comun a todas las figuras.
+"""Palette and styling shared by every figure.
 
-Los valores vienen de una paleta validada para daltonismo y contraste.
-Las figuras del informe son estaticas (PNG), modo claro.
+Values come from a palette validated for colour-vision deficiency and
+contrast. Report figures are static PNGs, light mode.
 
-  - magnitud  (%area, dr)  -> rampa secuencial de UN tono, claro->oscuro
-  - polaridad (residuos)   -> divergente azul<->rojo con gris neutro en 0
-  - identidad (categorias) -> slots categoricos en orden fijo, nunca ciclado
+  - magnitude (area %, dr) -> sequential ONE-hue ramp, light->dark
+  - polarity  (residuals)  -> diverging blue<->red, neutral grey at zero
+  - identity  (categories) -> categorical slots in fixed order, never cycled
 """
 
 from __future__ import annotations
@@ -75,7 +75,7 @@ def apply_style() -> None:
 
 
 def readable_on(value: float, vmin: float, vmax: float, threshold: float = 0.62) -> str:
-    """Tinta legible sobre una celda de la rampa secuencial."""
+    """Readable ink on top of a cell of the sequential ramp."""
     if vmax == vmin:
         return TEXT_PRIMARY
     frac = (value - vmin) / (vmax - vmin)

@@ -1,26 +1,30 @@
-"""Lectura del Excel de diseno de placa -> tablas tidy.
+"""Read the plate-design workbook into tidy tables.
 
-El Excel contiene dos cosas distintas que aqui se separan:
+The workbook holds three separate things, which this module pulls apart:
 
-  1. Bloques de reactivos (Sugar / Boronic / Amine) con ID, nombre, CAS,
-     SMILES, concentracion, disolvente y MW.
-  2. Una rejilla de placa: cabecera de columnas = ID de borónico,
-     primera columna = ID de amina, y en cada celda el pocillo mas
-     anotaciones de observacion ("A4, P" = pocillo A4, precipitado).
+  1. Reagent blocks (Sugar / Boron / Amine), each with ID, name, CAS,
+     SMILES, stock concentration, solvent, MW and — once you add it — the
+     stock volume dispensed per well.
+  2. A plate grid: column headers are boron-reagent IDs, the first column
+     holds amine IDs, and each cell carries the well plus any visual
+     observation ("A4, P" = well A4, precipitate).
+  3. An optional Conditions block: free key/value pairs describing how the
+     reaction was run (total volume, temperature, time, ...).
 
-Salidas:
-  reagents.csv       un reactivo por fila
-  plate_map_long.csv un COMPONENTE por fila (plate, well, reaction, role, reagent)
-  wells.csv          un pocillo por fila, con observaciones visuales
+Outputs:
+  reagents.csv       one reagent per row
+  plate_map_long.csv one COMPONENT per row (plate, well, reaction, role, reagent)
+  wells.csv          one well per row, with visual observations
+  conditions.csv     one reaction parameter per row
 
-El formato largo de plate_map_long es deliberado: admite N componentes
-por pocillo y varias reacciones por pocillo sin cambiar el esquema.
+plate_map_long is deliberately long rather than a matrix: it holds N
+components per well and several reactions per well with no schema change.
 """
 
 from __future__ import annotations
 
 import re
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from pathlib import Path
 
 import pandas as pd
@@ -28,8 +32,8 @@ from openpyxl import load_workbook
 
 from . import plates
 
-# Titulo del bloque en el Excel -> rol canonico. La comparacion es por
-# subcadena en minusculas, para tolerar erratas ("Bornic") y variantes.
+# Block title in the workbook -> canonical role. Matching is by lowercase
+# substring, so typos ("Bornic") and variants still resolve.
 ROLE_PATTERNS: list[tuple[str, str]] = [
     ("sugar", "sugar"),
     ("carbohydrate", "sugar"),
@@ -40,7 +44,6 @@ ROLE_PATTERNS: list[tuple[str, str]] = [
     ("amine", "amine"),
     ("catalyst", "catalyst"),
     ("additive", "additive"),
-    ("solvent", "solvent_component"),
 ]
 
 HEADER_ALIASES = {
@@ -48,15 +51,52 @@ HEADER_ALIASES = {
     "name": "name",
     "cas": "cas",
     "smiles": "smiles",
-    "m": "conc",
-    "conc": "conc",
-    "concentration": "conc",
+    "m": "stock_conc",
+    "conc": "stock_conc",
+    "concentration": "stock_conc",
+    "stock": "stock_conc",
+    "stock conc": "stock_conc",
     "solvent": "solvent",
     "mw": "mw",
     "structure": "_structure",
+    # volume of stock dispensed per well
+    "v": "volume_ul",
+    "v (ul)": "volume_ul",
+    "v (µl)": "volume_ul",
+    "vol": "volume_ul",
+    "volume": "volume_ul",
+    "volume (ul)": "volume_ul",
+    "equiv": "equiv_nominal",
+    "eq": "equiv_nominal",
 }
 
-# Anotaciones de observacion dentro de la celda del pocillo.
+# Conditions block: free-text key -> canonical key.
+CONDITION_ALIASES = {
+    "reaction volume": "total_volume_ul",
+    "total volume": "total_volume_ul",
+    "well volume": "total_volume_ul",
+    "volume": "total_volume_ul",
+    "makeup solvent": "makeup_solvent",
+    "make-up solvent": "makeup_solvent",
+    "diluent": "makeup_solvent",
+    "temperature": "temperature_c",
+    "temp": "temperature_c",
+    "time": "time_h",
+    "reaction time": "time_h",
+    "atmosphere": "atmosphere",
+    "stirring": "stirring",
+    "shaking": "stirring",
+    "agitation": "stirring",
+    "seal": "seal",
+    "operator": "operator",
+    "date": "date",
+    "notes": "notes",
+}
+
+CONDITION_TITLES = ("condition", "reaction setup", "parameters", "protocol")
+_HEADER_WORDS = {"parameter", "key", "condition", "setting", "item"}
+
+# Observation annotations inside a well cell.
 FLAG_MEANINGS = {
     "P": "precipitate",
     "SP": "small_precipitate",
@@ -65,6 +105,43 @@ FLAG_MEANINGS = {
 }
 
 _WELL_IN_CELL = re.compile(r"^\s*([A-Za-z]{1,2}0*\d{1,2})\s*(?:,\s*(.*))?$")
+_NUMBER = re.compile(r"-?\d+(?:[.,]\d+)?")
+
+# Concentration units -> factor to molar.
+_CONC_UNITS = {"m": 1.0, "mm": 1e-3, "um": 1e-6, "µm": 1e-6, "nm": 1e-9}
+# Volume units -> factor to microlitres.
+_VOL_UNITS = {"ul": 1.0, "µl": 1.0, "ml": 1e3, "l": 1e6}
+
+
+def _number(value) -> float | None:
+    if value is None:
+        return None
+    if isinstance(value, (int, float)):
+        return float(value)
+    m = _NUMBER.search(str(value))
+    return float(m.group().replace(",", ".")) if m else None
+
+
+def parse_concentration(value) -> float | None:
+    """'1 M', '100 mM', 0.5 -> concentration in mol/L."""
+    n = _number(value)
+    if n is None:
+        return None
+    unit = str(value).lower().replace(str(_NUMBER.search(str(value)).group()), "").strip()
+    unit = unit.split()[0] if unit else "m"
+    return n * _CONC_UNITS.get(unit, 1.0)
+
+
+def parse_volume(value, unit_hint: str | None = None) -> float | None:
+    """'50 uL', '0.1 mL', 50 -> volume in microlitres."""
+    n = _number(value)
+    if n is None:
+        return None
+    text = f"{value} {unit_hint or ''}".lower()
+    for unit, factor in sorted(_VOL_UNITS.items(), key=lambda kv: -len(kv[0])):
+        if re.search(rf"\b{re.escape(unit)}\b", text):
+            return n * factor
+    return n  # assume microlitres
 
 
 @dataclass
@@ -73,6 +150,7 @@ class Layout:
     plate_map: pd.DataFrame
     wells: pd.DataFrame
     plate_format: int
+    conditions: dict = field(default_factory=dict)
 
     def save(self, outdir: str | Path) -> None:
         outdir = Path(outdir)
@@ -80,6 +158,9 @@ class Layout:
         self.reagents.to_csv(outdir / "reagents.csv", index=False)
         self.plate_map.to_csv(outdir / "plate_map_long.csv", index=False)
         self.wells.to_csv(outdir / "wells.csv", index=False)
+        pd.DataFrame(
+            [{"parameter": k, "value": v} for k, v in self.conditions.items()]
+        ).to_csv(outdir / "conditions.csv", index=False)
 
 
 def _role_for(title: str) -> str | None:
@@ -100,7 +181,7 @@ def _cells(ws) -> dict[tuple[int, int], str]:
 
 
 def _read_reagent_blocks(cells: dict[tuple[int, int], str]) -> pd.DataFrame:
-    """Localiza los bloques por su titulo y lee la tabla que cuelga debajo."""
+    """Find each block by its title and read the table hanging below it."""
     blocks = []
     for (r, c), val in cells.items():
         role = _role_for(val)
@@ -109,7 +190,7 @@ def _read_reagent_blocks(cells: dict[tuple[int, int], str]) -> pd.DataFrame:
 
     frames = []
     for role, header_row, first_col in sorted(blocks, key=lambda b: b[2]):
-        # Columnas del bloque: contiguas a la derecha mientras haya cabecera.
+        # Block columns run right from the title while headers keep appearing.
         colmap: dict[int, str] = {}
         col = first_col
         while (header_row, col) in cells:
@@ -123,12 +204,13 @@ def _read_reagent_blocks(cells: dict[tuple[int, int], str]) -> pd.DataFrame:
         while blanks < 3:
             if (r, first_col) in cells:
                 blanks = 0
-                rec = {
-                    name: cells.get((r, cc))
-                    for cc, name in colmap.items()
-                    if not name.startswith("_")
-                }
-                rows.append(rec)
+                rows.append(
+                    {
+                        name: cells.get((r, cc))
+                        for cc, name in colmap.items()
+                        if not name.startswith("_")
+                    }
+                )
             else:
                 blanks += 1
             r += 1
@@ -139,24 +221,76 @@ def _read_reagent_blocks(cells: dict[tuple[int, int], str]) -> pd.DataFrame:
             frames.append(df)
 
     if not frames:
-        raise ValueError("No se encontro ningun bloque de reactivos en la hoja.")
+        raise ValueError("No reagent block found in the sheet.")
 
     out = pd.concat(frames, ignore_index=True)
-    out["mw"] = pd.to_numeric(out.get("mw"), errors="coerce")
-    for col in ("name", "cas", "smiles", "conc", "solvent"):
+    for col in ("name", "cas", "smiles", "stock_conc", "solvent", "volume_ul",
+                "equiv_nominal", "mw"):
         if col not in out:
             out[col] = None
-    return out[["role", "reagent_id", "name", "cas", "smiles", "conc", "solvent", "mw"]]
+
+    out["mw"] = pd.to_numeric(out["mw"], errors="coerce")
+    out["stock_conc_M"] = out["stock_conc"].map(parse_concentration)
+    out["volume_ul"] = out["volume_ul"].map(parse_volume)
+    out["equiv_nominal"] = pd.to_numeric(out["equiv_nominal"], errors="coerce")
+
+    cols = ["role", "reagent_id", "name", "cas", "smiles", "stock_conc",
+            "stock_conc_M", "solvent", "volume_ul", "equiv_nominal", "mw"]
+    return out[cols]
+
+
+def _read_conditions(cells: dict[tuple[int, int], str]) -> dict:
+    """Read the optional Conditions block: key / value / optional unit."""
+    title = None
+    for (r, c), val in cells.items():
+        low = val.lower()
+        if any(t in low for t in CONDITION_TITLES) and _role_for(val) is None:
+            # Must have something below it to be a block rather than a note.
+            if (r + 1, c) in cells:
+                title = (r, c)
+                break
+    if title is None:
+        return {}
+
+    r0, c0 = title
+    start = r0 + 1
+    if cells.get((start, c0), "").lower() in _HEADER_WORDS:
+        start += 1
+
+    # The block ends at the first blank row: anything below it (typically
+    # the plate grid) must not be swallowed as a condition. So keep the
+    # Conditions block contiguous, with no blank rows inside it.
+    raw: dict[str, str] = {}
+    r = start
+    while (key := cells.get((r, c0))):
+        value = cells.get((r, c0 + 1))
+        unit = cells.get((r, c0 + 2))
+        if value is not None:
+            raw[key] = f"{value} {unit}".strip() if unit else value
+        r += 1
+
+    out: dict = {}
+    for key, value in raw.items():
+        canon = CONDITION_ALIASES.get(key.strip().lower(), key.strip().lower().replace(" ", "_"))
+        out[canon] = value
+
+    if "total_volume_ul" in out:
+        out["total_volume_ul"] = parse_volume(out["total_volume_ul"])
+    if "makeup_volume_ul" in out:
+        out["makeup_volume_ul"] = parse_volume(out["makeup_volume_ul"])
+    for key in ("temperature_c", "time_h"):
+        if key in out:
+            out[key] = _number(out[key])
+    return out
 
 
 def _read_grid(
     cells: dict[tuple[int, int], str], valid_ids: set[str]
 ) -> tuple[str, pd.DataFrame]:
-    """Encuentra la rejilla de placa y devuelve (plate_id, tabla larga).
+    """Locate the plate grid and return (plate_id, long table).
 
-    Se identifica la cabecera como una fila con >=2 IDs de reactivo
-    conocidos en celdas contiguas; la esquina superior izquierda es el
-    identificador de la placa.
+    The header is the row holding >=2 known reagent IDs in adjacent cells;
+    the top-left corner cell is the plate identifier.
     """
     best = None
     for (r, c), val in cells.items():
@@ -169,7 +303,7 @@ def _read_grid(
             best = (r, c, ids_right, val)
 
     if best is None:
-        raise ValueError("No se encontro la rejilla de la placa.")
+        raise ValueError("Plate grid not found.")
 
     header_row, id_col, col_ids, plate_id = best
 
@@ -187,12 +321,11 @@ def _read_grid(
                 m = _WELL_IN_CELL.match(raw)
                 if not m:
                     continue
-                well = plates.normalize_well(m.group(1))
                 flags = [f.strip().upper() for f in (m.group(2) or "").split(",") if f.strip()]
                 records.append(
                     {
                         "plate_id": plate_id,
-                        "well": well,
+                        "well": plates.normalize_well(m.group(1)),
                         "row_reagent": row_reagent,
                         "col_reagent": col_reagent,
                         "flags": flags,
@@ -209,20 +342,34 @@ def _read_grid(
 
 def read_layout(path: str | Path, sheet: str | None = None) -> Layout:
     wb = load_workbook(path, data_only=True)
-    ws = wb[sheet] if sheet else wb.worksheets[0]
-    cells = _cells(ws)
+    sheets = [wb[sheet]] if sheet else list(wb.worksheets)
+
+    cells: dict[tuple[int, int], str] = {}
+    conditions: dict = {}
+    for ws in sheets:
+        sheet_cells = _cells(ws)
+        conditions = {**_read_conditions(sheet_cells), **conditions}
+        if not cells:
+            try:
+                _read_reagent_blocks(sheet_cells)
+                cells = sheet_cells
+            except ValueError:
+                continue
+
+    if not cells:
+        raise ValueError(f"No reagent block found in any sheet of {path}")
 
     reagents = _read_reagent_blocks(cells)
     role_of = dict(zip(reagents["reagent_id"], reagents["role"]))
     plate_id, grid = _read_grid(cells, set(role_of))
 
     if grid.empty:
-        raise ValueError("La rejilla se localizo pero no contiene pocillos legibles.")
+        raise ValueError("Grid located but no readable wells inside it.")
 
     fmt = plates.detect_format(grid["well"])
 
-    # Roles presentes en los ejes de la rejilla; el resto de reactivos con
-    # una sola entrada se consideran constantes en toda la placa (el azucar).
+    # Roles that appear on a grid axis; any other role is taken to be
+    # constant across the plate (here, the sugar).
     axis_roles = {role_of[r] for r in grid["row_reagent"]} | {
         role_of[r] for r in grid["col_reagent"]
     }
@@ -233,7 +380,7 @@ def read_layout(path: str | Path, sheet: str | None = None) -> Layout:
         base = {
             "plate_id": rec["plate_id"],
             "well": rec["well"],
-            "reaction_id": "R1",  # un pocillo puede albergar varias en el futuro
+            "reaction_id": "R1",  # a well may hold several reactions later
         }
         for reagent in (rec["row_reagent"], rec["col_reagent"]):
             components.append({**base, "role": role_of[reagent], "reagent_id": reagent})
@@ -252,4 +399,10 @@ def read_layout(path: str | Path, sheet: str | None = None) -> Layout:
     wells["quadrant"] = wells["well"].apply(lambda w: plates.quadrant(w, fmt))
     wells["flags"] = wells["flags"].apply(lambda fl: ";".join(fl))
 
-    return Layout(reagents=reagents, plate_map=plate_map, wells=wells, plate_format=fmt)
+    return Layout(
+        reagents=reagents,
+        plate_map=plate_map,
+        wells=wells,
+        plate_format=fmt,
+        conditions=conditions,
+    )
