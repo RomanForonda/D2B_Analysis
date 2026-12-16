@@ -127,11 +127,19 @@ def _baseline(y: np.ndarray, window: int) -> np.ndarray:
 
 
 def _noise(y: np.ndarray) -> float:
-    """Robust point-to-point noise (MAD of the first difference)."""
+    """Robust point-to-point noise (MAD of the first difference).
+
+    Floored against the trace's own scale. A flat or near-noiseless trace
+    drives the MAD to zero, which makes min_snr meaningless: the
+    prominence threshold collapses and find_peaks starts returning
+    numerical dust off the tail of a real peak as though it were a peak.
+    """
     d = np.diff(y)
     if d.size == 0:
         return 1.0
-    return float(np.median(np.abs(d - np.median(d)))) * 1.4826 or 1.0
+    mad = float(np.median(np.abs(d - np.median(d)))) * 1.4826
+    span = float(np.nanmax(y) - np.nanmin(y)) if y.size else 0.0
+    return max(mad, 1e-6 * span, 1e-12)
 
 
 # ---------------------------------------------------------------- integration
@@ -230,7 +238,15 @@ def integrate_uv(
             "saturated": bool(y[left:right + 1].max() >= SATURATION_COUNTS),
         })
 
-    return pd.DataFrame(rows).sort_values("rt_min").reset_index(drop=True)
+    out = pd.DataFrame(rows)
+    if out.empty:
+        return pd.DataFrame(columns=["rt_min", "area_uv", "height", "rt_start",
+                                     "rt_end", "snr", "saturated"])
+    # Drop vanishing areas. A peak a millionth of the largest is the
+    # numerical tail of its neighbour, not a compound, and letting it
+    # through adds a phantom row to every area % on the plate.
+    out = out[out["area_uv"] >= 1e-6 * out["area_uv"].max()]
+    return out.sort_values("rt_min").reset_index(drop=True)
 
 
 # ------------------------------------------------------------------ MS at RT

@@ -115,6 +115,18 @@ def main() -> None:
         print(f"No {args.reactions} yet: keeping each peak's base-peak m/z.")
         print("  Run 01_prepare.py first to search for the expected product masses.")
 
+    # The workbook records the wavelength the chemist actually ran at. If it
+    # disagrees with the one being integrated, every area in the report would
+    # come from the wrong channel and nothing downstream would say so.
+    declared = _declared_wavelength(args.reactions.parent / "conditions.csv")
+    if declared is not None and abs(declared - args.wavelength) > 0.5:
+        ap.error(
+            f"The workbook says this plate was read at {declared:g} nm, but the "
+            f"importer is integrating {args.wavelength:g} nm. Pass "
+            f"--wavelength {declared:g}, or correct the workbook. Integrating "
+            f"the wrong channel changes every area in the report."
+        )
+
     def progress(i, n, name):
         print(f"  [{i:>3}/{n}] {name}", end="\r", flush=True)
 
@@ -233,6 +245,25 @@ def main() -> None:
     print(f"  scripts/04_import_waters.py {args.folder} --plate-id {args.plate_id} "
           f"--inspect --plot A1,D5,H12")
     print(f"Then: scripts/02_analyze.py --peaks {out}")
+
+
+def _declared_wavelength(conditions_csv) -> float | None:
+    """The UV wavelength the design workbook recorded, if it recorded one."""
+    if not conditions_csv.exists():
+        return None
+    try:
+        df = pd.read_csv(conditions_csv)
+    except pd.errors.EmptyDataError:        # workbook with no Conditions block
+        return None
+    if df.empty or "parameter" not in df.columns:
+        return None
+    hit = df[df["parameter"].astype(str).str.strip() == "uv_wavelength_nm"]
+    if hit.empty:
+        return None
+    try:
+        return float(hit["value"].iloc[0])
+    except (TypeError, ValueError):
+        return None
 
 
 if __name__ == "__main__":

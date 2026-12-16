@@ -11,6 +11,43 @@ KEYS = ["plate_id", "well", "reaction_id"]
 
 PRODUCT_SPECIES = ("product", "product_-H2O", "product_-2H2O", "product_Na")
 
+# Two product peaks further apart than this are not a diastereomer pair.
+# On a 5-minute gradient diastereomers elute close together; the same mass
+# minutes away is a different compound, so no ratio is reported for it.
+MAX_DR_DELTA_RT = 1.0
+
+
+def dr_of_group(g: pd.DataFrame, max_delta_rt: float = MAX_DR_DELTA_RT) -> dict:
+    """The one definition of dr in this package.
+
+    `g` holds one well's product peaks with `area_uv` and `rt_min`. Both
+    `build_results` and `diastereomers` go through here, so the plate map,
+    the product table and the diastereoselectivity section can never
+    report a dr the other two would have rejected.
+
+    Returns dr (NaN when none can honestly be given), the two retention
+    times, their separation, and the class the result falls into:
+    resolved, rt_implausible, single_peak or none.
+    """
+    out = {"dr": np.nan, "rt_major": np.nan, "rt_minor": np.nan,
+           "delta_rt_min": np.nan, "dr_class": "none",
+           "n_diastereomer_peaks": int(len(g))}
+    if not len(g):
+        return out
+    g = g.sort_values("area_uv", ascending=False)
+    out["rt_major"] = float(g["rt_min"].iloc[0])
+    if len(g) < 2 or not g["area_uv"].iloc[1] > 0:
+        out["dr_class"] = "single_peak"
+        return out
+    out["rt_minor"] = float(g["rt_min"].iloc[1])
+    out["delta_rt_min"] = abs(out["rt_major"] - out["rt_minor"])
+    if out["delta_rt_min"] <= max_delta_rt:
+        out["dr"] = float(g["area_uv"].iloc[0] / g["area_uv"].iloc[1])
+        out["dr_class"] = "resolved"
+    else:
+        out["dr_class"] = "rt_implausible"
+    return out
+
 
 def build_results(
     peaks: pd.DataFrame,
@@ -19,6 +56,8 @@ def build_results(
     reagents: pd.DataFrame | None = None,
     stoich: pd.DataFrame | None = None,
     product_species: tuple[str, ...] = ("product",),
+    dr_species: tuple[str, ...] = PRODUCT_SPECIES,
+    max_delta_rt: float = MAX_DR_DELTA_RT,
 ) -> pd.DataFrame:
     """One row per reaction: product area, UV area %, dr and metadata.
 
@@ -43,12 +82,19 @@ def build_results(
     )
     tot = peaks.groupby(KEYS).agg(total_area=("area_uv", "sum"), n_peaks=("area_uv", "size"))
 
-    # dr: two largest product peaks, major/minor
+    # dr: two largest product peaks, major/minor, through the shared rule and
+    # over the same peak set `diastereomers` uses, so a ratio this column
+    # reports is one that section would also report.
+    #
+    # `dr_species` is wider than `product_species` on purpose. Diastereomers
+    # share a molecular formula, so a UV peak carrying the product mass as
+    # [M+H]+, as a sodium adduct or minus water is still that product; for
+    # counting them, all four belong together. `product_area` stays on the
+    # intact [M+H]+ alone, because summing adducts would double-count area.
     dr = (
-        peaks[is_product]
-        .sort_values("area_uv", ascending=False)
-        .groupby(KEYS)["area_uv"]
-        .apply(lambda s: (s.iloc[0] / s.iloc[1]) if len(s) > 1 and s.iloc[1] > 0 else np.nan)
+        peaks[peaks["species"].isin(dr_species)]
+        .groupby(KEYS)[["area_uv", "rt_min"]]
+        .apply(lambda g: dr_of_group(g, max_delta_rt)["dr"])
         .rename("dr")
     )
 
@@ -232,7 +278,7 @@ def plate_qc(results: pd.DataFrame, value: str = "area_pct") -> pd.DataFrame:
 
 
 def diastereomers(peaks: pd.DataFrame, results: pd.DataFrame,
-                  max_delta_rt: float = 1.0) -> pd.DataFrame:
+                  max_delta_rt: float = MAX_DR_DELTA_RT) -> pd.DataFrame:
     """Per well: how many product peaks, their ratio and their separation.
 
     The Petasis borono-Mannich sets a new stereocentre on an already
@@ -260,25 +306,8 @@ def diastereomers(peaks: pd.DataFrame, results: pd.DataFrame,
     prod = peaks[peaks["species"].isin(PRODUCT_SPECIES)]
     rows = []
     for key, grp in prod.groupby(KEYS):
-        g = grp.sort_values("area_uv", ascending=False)
         rec = dict(zip(KEYS, key))
-        rec["n_diastereomer_peaks"] = len(g)
-        if len(g) >= 2 and g["area_uv"].iloc[1] > 0:
-            rec["rt_major"] = float(g["rt_min"].iloc[0])
-            rec["rt_minor"] = float(g["rt_min"].iloc[1])
-            rec["delta_rt_min"] = abs(rec["rt_major"] - rec["rt_minor"])
-            if rec["delta_rt_min"] <= max_delta_rt:
-                rec["dr"] = float(g["area_uv"].iloc[0] / g["area_uv"].iloc[1])
-                rec["dr_class"] = "resolved"
-            else:
-                rec["dr"] = np.nan
-                rec["dr_class"] = "rt_implausible"
-        else:
-            rec["dr"] = np.nan
-            rec["rt_major"] = float(g["rt_min"].iloc[0]) if len(g) else np.nan
-            rec["rt_minor"] = np.nan
-            rec["delta_rt_min"] = np.nan
-            rec["dr_class"] = "single_peak" if len(g) else "none"
+        rec.update(dr_of_group(grp, max_delta_rt))
         rows.append(rec)
 
     out = pd.DataFrame(rows)

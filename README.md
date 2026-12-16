@@ -436,3 +436,32 @@ Designed in from the start:
 - Roles come from the workbook block titles (`ROLE_PATTERNS` in
   `layout.py`): adding a `Catalyst` or `Additive` block needs no parser
   change.
+
+## Tests
+
+```
+pytest -q
+```
+
+43 tests over the functions where a mistake is silent rather than loud:
+the chromatogram downsample, peak integration, the diastereomeric ratio,
+and plate and well identity. They use synthetic data whose answer is known
+in closed form, so they check numbers, not shapes.
+
+They exist because of two real bugs that shipped. The trace exporter seeded
+its accumulator with `NaN`, and `np.maximum(nan, v)` is `nan`, so every one
+of the 96 chromatograms in the report was silently all zeros while the file
+still had the right length. And `dr` was computed in two places with two
+different rules, so a tooltip showed a ratio the diastereoselectivity
+section had already rejected. Neither raised anything.
+
+## Reproducing a past result
+
+`requirements.txt` holds loose ranges for setting up a fresh environment.
+`requirements.lock` holds the exact versions a given report was generated
+with — use it when a number has to be reproducible, since pandas and RDKit
+can change results between versions without any error:
+
+```
+pip install -r requirements.lock
+```

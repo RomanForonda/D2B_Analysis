@@ -1,0 +1,41 @@
+# Exact versions this pipeline's reports were generated with.
+# Frozen 2026-12-16 on Python 3.14, Windows.
+# Install with:  pip install -r requirements.lock
+# requirements.txt holds the loose ranges for a fresh environment;
+# use this file when a result has to be reproducible.
+
+cffi==2.1.1
+charset-normalizer==3.5.3
+colorama==0.4.6
+contourpy==1.4.0
+cryptography==51.0.1
+cycler==0.12.1
+et_xmlfile==2.0.0
+fonttools==4.69.1
+iniconfig==2.3.1
+kiwisolver==1.5.1
+lxml==6.2.1
+matplotlib==3.11.2
+numpy==2.5.5
+openpyxl==3.1.5
+packaging==26.4
+pandas==3.1.2
+pdfminer.six==20260107
+pdfplumber==0.11.11
+pillow==13.0.0
+pluggy==1.7.0
+pycparser==3.12
+Pygments==2.21.0
+pyparsing==3.3.3
+pypdfium2==5.15.2
+pytest==9.2.0
+python-dateutil==4.0.0
+# rainbow-api: install with --no-build-isolation and no Cython
+# present, so its Agilent-only C extensions are skipped.
+# Waters .RAW reading does not use them. See README.
+rainbow-api==1.10.0
+rdkit==2026.9.3
+scipy==1.18.1
+setuptools==84.2.1
+tzdata==2026.6
+wheel==0.48.0

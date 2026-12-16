@@ -369,11 +369,13 @@ def reagent_chart(
 
 
 def product_table(results: pd.DataFrame, reagents: pd.DataFrame,
-                  max_rows: int = 12) -> str:
-    """Distinct expected products: structure, formula, MW, candidate m/z.
+                  max_rows: int | None = None) -> str:
+    """Every expected product: structure, SMILES, formula, MW, candidate m/z.
 
-    Ranked by measured performance, so the table shows the products worth
-    looking at rather than the first twelve wells on the plate.
+    Ranked by measured performance, so the best wells come first, but no
+    row is dropped: the product of every well on the plate is here, because
+    a well that gave nothing is still a compound you tried to make.
+    `max_rows` is for callers that want a short preview.
     """
     cols = ["well", "amine", "boron", "product_smiles", "product_formula",
             "product_mw", "mz_M+H", "area_pct", "dr"]
@@ -381,7 +383,8 @@ def product_table(results: pd.DataFrame, reagents: pd.DataFrame,
     df = results[have].copy()
     if "area_pct" in df:
         df = df.sort_values("area_pct", ascending=False)
-    df = df.head(max_rows)
+    if max_rows:
+        df = df.head(max_rows)
 
     body = []
     for rec in df.to_dict("records"):
@@ -400,10 +403,12 @@ def product_table(results: pd.DataFrame, reagents: pd.DataFrame,
             "</tr>"
         )
     return (
-        "<table class='prodtab'><thead><tr>"
+        "<div class='prodwrap'><table class='prodtab'><thead><tr>"
         "<th>structure</th><th>well</th><th>formula</th><th>MW</th>"
         "<th>[M+H]<sup>+</sup></th><th>area %</th><th>dr</th><th>SMILES</th>"
-        "</tr></thead><tbody>" + "".join(body) + "</tbody></table>"
+        "</tr></thead><tbody>" + "".join(body) + "</tbody></table></div>"
+        + f"<p class='note'>{len(df)} products, one per well, best first. "
+          f"Scroll inside the table.</p>"
         + f"<script>{_COPY_JS}</script>"
     )
 
@@ -515,7 +520,12 @@ CSS = """
 .bar-val{font-size:11px;color:#444;text-align:right;font-variant-numeric:tabular-nums}
 .bar-row .tip{bottom:calc(100% + 4px);left:120px}
 
-table.prodtab{width:100%;border-collapse:collapse;font-size:12px;margin:10px 0}
+/* 96 products is a long table: scroll it in place, header pinned. */
+.prodwrap{max-height:620px;overflow:auto;border:1px solid #ececec;border-radius:8px;
+  margin:10px 0}
+.prodwrap thead th{position:sticky;top:0;background:#fff;z-index:2;
+  box-shadow:0 1px 0 #e8e8e8}
+table.prodtab{width:100%;border-collapse:collapse;font-size:12px}
 table.prodtab th{text-align:left;font-weight:500;color:#666;border-bottom:1px solid #e8e8e8;
   padding:6px 8px;font-size:11px}
 table.prodtab td{border-bottom:1px solid #f2f2f2;padding:6px 8px;vertical-align:middle;

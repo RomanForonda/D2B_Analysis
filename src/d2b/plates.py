@@ -124,3 +124,15 @@ def quadrant(well: str, fmt: int) -> str:
     nr, nc = FORMATS[fmt]
     r, c = parse_well(well)
     return ("T" if r < nr / 2 else "B") + ("L" if c < nc / 2 else "R")
+
+
+def sort_by_well(df, col: str = "well"):
+    """Order rows down the plate: A1..A12, B1..B12, not A1, A10, A11, A2.
+
+    Well ids sort wrongly as text, which silently reorders every table
+    that shows them, so sort on (row, column) instead.
+    """
+    if col not in getattr(df, "columns", []):
+        return df
+    key = df[col].map(lambda w: parse_well(w) if _WELL_RE.match(str(w)) else (99, 99))
+    return df.assign(**{"_wk": key}).sort_values("_wk").drop(columns="_wk")

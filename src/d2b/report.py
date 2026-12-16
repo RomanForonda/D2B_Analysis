@@ -8,7 +8,7 @@ from pathlib import Path
 
 import pandas as pd
 
-from . import interactive
+from . import interactive, plates
 
 CSS = """
 :root { color-scheme: light; }
@@ -37,6 +37,11 @@ th { color:#666; font-weight:600; border-bottom:1px solid #d8d8d8; }
 td.num,th.num { text-align:right; font-variant-numeric:tabular-nums; }
 tbody tr:hover { background:#fafafa; }
 .tablewrap { overflow-x:auto; }
+/* Long tables scroll in place instead of dropping rows; header stays put. */
+.tablewrap.tall { max-height:460px; overflow-y:auto;
+  border:1px solid #ececec; border-radius:8px; }
+.tablewrap.tall thead th { position:sticky; top:0; background:#fff; z-index:2;
+  box-shadow:0 1px 0 #e8e8e8; }
 .pill { display:inline-block; padding:1px 8px; border-radius:999px; font-size:12px;
   font-weight:600; }
 .ok   { background:#e6f6ea; color:#0b6b22; }
@@ -79,10 +84,22 @@ def _img(path: str | Path | None, caption: str = "") -> str:
     return f'<figure><img alt="{caption}" src="data:image/png;base64,{b64}">{cap}</figure>'
 
 
-def _table(df: pd.DataFrame | None, float_fmt: str = "{:.2f}", max_rows: int | None = None) -> str:
+def _table(df: pd.DataFrame | None, float_fmt: str = "{:.2f}",
+           max_rows: int | None = None, scroll_after: int | None = 14) -> str:
+    """Render a table. Long ones scroll in place rather than lose rows.
+
+    `max_rows` really does drop rows, so it is only for tables that are a
+    ranked top-N by design. Everything else keeps every row: a table that
+    silently stops at row 12 is worse than a long one, because nothing on
+    the page says the rest exists.
+    """
     if df is None or df.empty:
         return "<p class='note'>No data.</p>"
     d = df.head(max_rows) if max_rows else df
+    tall = scroll_after is not None and len(d) > scroll_after
+    cls = "tablewrap tall" if tall else "tablewrap"
+    note = (f"<p class='note'>{len(d)} rows, scroll inside the table.</p>"
+            if tall else "")
     num = {c for c in d.columns if pd.api.types.is_numeric_dtype(d[c])
            and not pd.api.types.is_bool_dtype(d[c])}
     head = "".join(f"<th class='num'>{c}</th>" if c in num else f"<th>{c}</th>" for c in d.columns)
@@ -99,8 +116,8 @@ def _table(df: pd.DataFrame | None, float_fmt: str = "{:.2f}", max_rows: int | N
             else:
                 cells.append(f"<td>{'' if pd.isna(v) else v}</td>")
         body.append("<tr>" + "".join(cells) + "</tr>")
-    return (f"<div class='tablewrap'><table><thead><tr>{head}</tr></thead>"
-            f"<tbody>{''.join(body)}</tbody></table></div>")
+    return (f"<div class='{cls}'><table><thead><tr>{head}</tr></thead>"
+            f"<tbody>{''.join(body)}</tbody></table></div>{note}")
 
 
 def _qc_table(qc: pd.DataFrame) -> str:
@@ -170,7 +187,9 @@ def build_report(
                                "limiting_umol", "theoretical_product_umol",
                                "theoretical_product_mM", "theoretical_product_mass_mg",
                                "solvent_profile"] if c in results.columns]
-    stoich_table = results[stoich_cols] if len(stoich_cols) > 3 else pd.DataFrame()
+    # Down the plate, not alphabetically: A1, A2, ... A12, B1, not A1, A10.
+    stoich_table = (plates.sort_by_well(results[stoich_cols])
+                    if len(stoich_cols) > 3 else pd.DataFrame())
 
     flagged = qc[qc["flag"]]
     flag_html = ""
@@ -258,7 +277,7 @@ generated {dt.date.today().isoformat()}{' · ' + data_source if data_source else
 {_condition_cards(conditions)}
 {"<p>Per-well amounts derived from the stock concentrations and dispensed volumes. "
  "The three-component coupling is 1:1:1, so the limiting reagent caps the product.</p>"
- + _table(stoich_table, max_rows=12) if not stoich_table.empty else ""}
+ + _table(stoich_table) if not stoich_table.empty else ""}
 
 <h2>2. Plate map</h2>
 <p>Relative conversion well by well, in true plate geometry: pale yellow is the
@@ -301,7 +320,7 @@ MW and the candidate m/z are derived from the structure, never typed in. The SMI
 column is there to be copied straight into a lab notebook or a drawing program.
 These are new compounds, so they carry no CAS number; the CAS of the
 <em>reagents</em> is in the final table.</p>
-{interactive.product_table(results, reagents)}
+{interactive.product_table(results, reagents, max_rows=None)}
 
 <h2>7. Solvent composition</h2>
 <p>Stock solutions are not all in the same solvent, so the mixture in a well depends
@@ -332,7 +351,7 @@ levels this generates hypotheses; it does not confirm them.</p>
 
 <h2>10. Full ranking</h2>
 <p>{len(hits)} wells clear the hit threshold (robust z &ge; 2).</p>
-{_table(top, max_rows=30)}
+{_table(top)}
 
 <h2>11. Reagents</h2>
 {_table(reagents[[c for c in ['role','reagent_id','name','cas','smiles','stock_conc','solvent','volume_ul','mw'] if c in reagents.columns]])}
