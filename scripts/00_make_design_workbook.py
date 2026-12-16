@@ -104,6 +104,26 @@ def _write_observation_legend(ws, row: int, col: int) -> None:
     ws.cell(r, col, "combine with commas, e.g.  SP, C").font = MUTED
     ws.cell(r + 1, col, "leave blank if there is nothing to report").font = MUTED
     ws.cell(r + 2, col, "record them all at the same time point").font = MUTED
+    _write_reaction_legend(ws, r + 4, col)
+
+
+# What the Reaction column means. Shown beside the Layout so nobody takes
+# R1 for a reaction number across the plate.
+REACTION_LEGEND = [
+    "ID of the reaction WITHIN the well, not across the plate",
+    "one reaction per well (the usual case): R1 everywhere",
+    "two reactions in one well: repeat the well on a new row with R2",
+    "if the column is missing or blank, R1 is assumed",
+    "Plate + Well is what tells wells apart",
+]
+
+
+def _write_reaction_legend(ws, row: int, col: int) -> None:
+    c = ws.cell(row, col, "Reaction column")
+    c.font = BOLD
+    c.fill = LEGEND_FILL
+    for i, line in enumerate(REACTION_LEGEND, start=1):
+        ws.cell(row + i, col, line).font = MUTED
 
 
 def _write_long_layout(ws, row: int, assignments: list[dict], roles: list[str]) -> int:
