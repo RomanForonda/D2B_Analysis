@@ -235,6 +235,56 @@ the two silently merge later. `check_inventory.py` scans every workbook in
 invalid SMILES, and any reagent used at more than one stock concentration
 or in more than one solvent.
 
+## Importing Waters .RAW folders directly
+
+When you have the instrument's raw data rather than a MassLynx export —
+one `.RAW` folder per well, named with the well at the end
+(`MHC_RFS_KK_P01_D5.RAW` → `D5`) — `04_import_waters.py` reads the whole
+plate in one pass. It slices the PDA at one wavelength, integrates the
+peaks, and attaches the m/z found at each apex.
+
+```bash
+# 1. expected products first: the importer searches the spectra for them
+.venv/Scripts/python.exe scripts/01_prepare.py
+
+# 2. look before you leap: integrate, draw three wells, write nothing
+.venv/Scripts/python.exe scripts/04_import_waters.py data/lcms --plate-id P001 \
+    --inspect --plot A1,D5,H12
+
+# 3. write the peak CSV, then analyse as usual
+.venv/Scripts/python.exe scripts/04_import_waters.py data/lcms --plate-id P001
+.venv/Scripts/python.exe scripts/02_analyze.py --peaks data/lcms/P001_peaks.csv
+```
+
+**The integration is ours, not MassLynx's.** Baselines and peak
+boundaries are drawn by `d2b/waters.py`, so areas are not interchangeable
+with an OpenLynx report. They are internally consistent, which is what
+the additive model needs, but **check the chromatograms in
+`reports/figures/chromatograms/` against the same wells in MassLynx
+before trusting any absolute area.**
+
+**Masses are extracted in targeted mode.** The base peak at a given
+retention time is often a fragment or a co-eluting contaminant: in well
+A1 here the expected `[M+H]+` sat at 64% of the base peak and was
+discarded when only the base peak was kept. So each spectrum is searched
+for the masses `reactions.csv` predicts for that well. This cuts both
+ways — look for a mass you expect and you will sometimes find it in the
+noise — so a candidate must reach `--min-rel` (default **0.10**) of the
+base peak, and `mz_rel_intensity` is written out for every hit. Dropping
+it to 0.02 on this plate took the matches from 183 to 526, most of them
+below 7% of their base peak and with impossible dr values: evidence of
+noise being matched, not of products being found.
+
+**Saturation is flagged, not fixed.** A peak reaching the PDA ceiling
+(~2.3e6 counts) has an area that understates it by an unknown amount.
+On this plate 64 peaks across 47 wells are affected. Dilute and rerun, or
+integrate at a wavelength where they absorb less, before reading those
+wells quantitatively.
+
+The per-well diagnostics land in `data/lcms/<plate>_peaks_wells.csv`:
+peak count, total area, saturation and how many expected masses were
+found, one row per run — the place to look when a well seems empty.
+
 ## Importing from MassLynx
 
 `03_import_masslynx.py` turns a MassLynx peak export into the canonical

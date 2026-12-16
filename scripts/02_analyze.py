@@ -21,8 +21,12 @@ from d2b import analysis, lcms, plots, report, stoich  # noqa: E402
 def _load_conditions(path: Path) -> dict:
     if not path.exists():
         return {}
-    df = pd.read_csv(path)
-    if df.empty:
+    try:
+        df = pd.read_csv(path)
+    except pd.errors.EmptyDataError:
+        # A workbook with no Conditions block writes a headerless file.
+        return {}
+    if df.empty or "parameter" not in df.columns:
         return {}
     return dict(zip(df["parameter"], df["value"]))
 
