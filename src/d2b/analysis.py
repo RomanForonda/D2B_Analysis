@@ -231,6 +231,64 @@ def plate_qc(results: pd.DataFrame, value: str = "area_pct") -> pd.DataFrame:
     return pd.DataFrame(checks)
 
 
+def diastereomers(peaks: pd.DataFrame, results: pd.DataFrame,
+                  max_delta_rt: float = 1.0) -> pd.DataFrame:
+    """Per well: how many product peaks, their ratio and their separation.
+
+    The Petasis borono-Mannich sets a new stereocentre on an already
+    chiral sugar, so two diastereomers are expected and the reaction is
+    not inherently selective: a well showing ONE product peak is the
+    result worth looking at, not the default. That case has two very
+    different causes, and they are reported apart rather than averaged:
+
+      resolved        two peaks within `max_delta_rt` of each other: dr
+                      is a real molar ratio, because the diastereomers
+                      share a chromophore;
+      single_peak     one peak above threshold: either genuinely
+                      selective or a pair the column did not separate --
+                      `delta_rt` is blank, so nothing distinguishes them;
+      rt_implausible  two peaks, but too far apart to be diastereomers.
+                      Same mass minutes apart means two different
+                      compounds (an isobaric by-product, a regioisomer,
+                      a mass matched in noise), so NO dr is reported:
+                      dividing their areas would invent a ratio;
+      none            no product peak at all.
+
+    dr is reported major:minor and never inverted, so 4.0 always means
+    four parts of one diastereomer to one of the other.
+    """
+    prod = peaks[peaks["species"].isin(PRODUCT_SPECIES)]
+    rows = []
+    for key, grp in prod.groupby(KEYS):
+        g = grp.sort_values("area_uv", ascending=False)
+        rec = dict(zip(KEYS, key))
+        rec["n_diastereomer_peaks"] = len(g)
+        if len(g) >= 2 and g["area_uv"].iloc[1] > 0:
+            rec["rt_major"] = float(g["rt_min"].iloc[0])
+            rec["rt_minor"] = float(g["rt_min"].iloc[1])
+            rec["delta_rt_min"] = abs(rec["rt_major"] - rec["rt_minor"])
+            if rec["delta_rt_min"] <= max_delta_rt:
+                rec["dr"] = float(g["area_uv"].iloc[0] / g["area_uv"].iloc[1])
+                rec["dr_class"] = "resolved"
+            else:
+                rec["dr"] = np.nan
+                rec["dr_class"] = "rt_implausible"
+        else:
+            rec["dr"] = np.nan
+            rec["rt_major"] = float(g["rt_min"].iloc[0]) if len(g) else np.nan
+            rec["rt_minor"] = np.nan
+            rec["delta_rt_min"] = np.nan
+            rec["dr_class"] = "single_peak" if len(g) else "none"
+        rows.append(rec)
+
+    out = pd.DataFrame(rows)
+    if out.empty:
+        return out
+    meta = [c for c in ["well", "amine", "boron", "area_pct"] if c in results.columns]
+    return (results[KEYS + [c for c in meta if c not in KEYS]]
+            .merge(out, on=KEYS, how="left"))
+
+
 def reagent_summary(results: pd.DataFrame, factor: str, value: str = "area_pct") -> pd.DataFrame:
     """Marginal performance per reagent: which amine/boron reagent works overall."""
     g = results.groupby(factor)

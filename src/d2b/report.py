@@ -8,6 +8,8 @@ from pathlib import Path
 
 import pandas as pd
 
+from . import interactive
+
 CSS = """
 :root { color-scheme: light; }
 * { box-sizing: border-box; }
@@ -47,6 +49,8 @@ footer { color:#666; font-size:12.5px; margin-top:56px; padding-top:16px;
   border-top:1px solid #e8e8e8; }
 code { background:#f4f4f4; padding:1px 5px; border-radius:4px; font-size:12.5px; }
 """
+
+CSS += interactive.CSS
 
 CONDITION_LABELS = {
     "total_volume_ul": ("Reaction volume", "µL"),
@@ -145,6 +149,9 @@ def build_report(
     conditions: dict | None = None,
     solvent_variation: pd.DataFrame | None = None,
     confounding: pd.DataFrame | None = None,
+    peaks: pd.DataFrame | None = None,
+    traces: dict | None = None,
+    dr_table: pd.DataFrame | None = None,
 ) -> Path:
     conditions = conditions or {}
     n = len(results)
@@ -198,6 +205,41 @@ def build_report(
             "solvent, or hold the final mixture constant with a make-up solvent.</div>"
         )
 
+    fmt = int(results["plate_format"].iloc[0]) if "plate_format" in results else 96
+    plate_html = interactive.plate_map(
+        results, reagents, value=value, fmt=fmt, peaks=peaks, traces=traces,
+    )
+
+    dr_html = ""
+    if dr_table is not None and not dr_table.empty:
+        cls = dr_table["dr_class"].value_counts()
+        resolved = dr_table[dr_table["dr_class"] == "resolved"]
+        bits = [f"<b>{int(cls.get('resolved', 0))}</b> wells resolve two product peaks"]
+        if int(cls.get("single_peak", 0)):
+            bits.append(f"<b>{int(cls.get('single_peak', 0))}</b> show a single peak")
+        if int(cls.get("rt_implausible", 0)):
+            bits.append(f"<b>{int(cls.get('rt_implausible', 0))}</b> carry two peaks "
+                        f"too far apart to be a diastereomer pair, so no dr is "
+                        f"reported for them")
+        if int(cls.get("none", 0)):
+            bits.append(f"<b>{int(cls.get('none', 0))}</b> show none")
+        summary_line = ", ".join(bits) + "."
+        if not resolved.empty:
+            med = resolved["dr"].median()
+            lo, hi = resolved["dr"].min(), resolved["dr"].max()
+            drt = resolved["delta_rt_min"].median()
+            summary_line += (f" Among the resolved wells dr runs {lo:.1f}–{hi:.1f} "
+                             f"(median <b>{med:.1f}</b>), with the pair separated by "
+                             f"{drt * 60:.0f} s of retention time on this method.")
+        caveat = ""
+        if int(cls.get("single_peak", 0)):
+            caveat = ("<div class='callout warn'>A single peak is not evidence of a "
+                      "single diastereomer: on a 5-minute gradient a pair separated by "
+                      "less than the peak width coelutes and integrates as one. Treat "
+                      "those wells as <em>dr not determined</em> until a longer method "
+                      "separates them.</div>")
+        dr_html = f"<p>{summary_line}</p>{caveat}"
+
     html = f"""<!DOCTYPE html>
 <html lang="en"><head><meta charset="utf-8">
 <meta name="viewport" content="width=device-width,initial-scale=1">
@@ -219,18 +261,20 @@ generated {dt.date.today().isoformat()}{' · ' + data_source if data_source else
  + _table(stoich_table, max_rows=12) if not stoich_table.empty else ""}
 
 <h2>2. Plate map</h2>
-<p>Relative conversion well by well, in true plate geometry. Each row is an amine
-and each column a boron reagent.</p>
-{_img(figures.get('heatmap'), 'Percentage of UV area assigned to the Petasis product.')}
+<p>Relative conversion well by well, in true plate geometry: pale yellow is the
+lowest well on the plate, deep blue the highest. <b>Hover a well</b> for its two
+reagents and the product they were meant to give; <b>click it</b> for the
+chromatogram those numbers came from.</p>
+{plate_html}
 
 <h2>3. Which reagent works overall</h2>
 <p>Marginal effects: each reagent's median across all its partners. This answers
-"which amine should I pick", not "which combination is best".</p>
-{_img(figures.get('marginals'), 'Median per reagent with the individual wells overlaid.')}
+"which amine should I pick", not "which combination is best". Hover a bar for the
+structure.</p>
 <h3>Amines</h3>
-{_table(amine_summary)}
+{interactive.reagent_chart(amine_summary, reagents, role='amine', value=value)}
 <h3>Boron reagents</h3>
-{_table(boron_summary)}
+{interactive.reagent_chart(boron_summary, reagents, role='boron', value=value)}
 
 <h2>4. Specific synergies</h2>
 <p>A well that is high because its amine and its boron reagent are each good on
@@ -241,19 +285,31 @@ inspected: what that particular combination adds beyond expectation.</p>
 {"<h3>Combinations with positive synergy</h3>" + _table(syn_top, max_rows=15) if not syn_top.empty else ""}
 
 <h2>5. Diastereoselectivity</h2>
-<p>The reaction creates a new stereocentre on an already chiral substrate, so every
-well gives two diastereomers. dr is the ratio of UV areas of the two peaks assigned
-to the product: because they share a chromophore and an extinction coefficient, this
-is the <em>most</em> trustworthy quantity in the whole analysis.</p>
+<p>The reaction sets a new stereocentre on an already chiral sugar, and the
+borono-Mannich is not inherently diastereoselective: two diastereomers are the
+expectation, and conditions shift their ratio rather than removing one. dr is the
+ratio of UV areas of the two product peaks, and because diastereomers share a
+chromophore and an extinction coefficient it is a <em>real molar ratio</em> — the
+most trustworthy quantity in this analysis, and the one place where the UV caveat
+below does not apply.</p>
+{dr_html}
 {_img(figures.get('dr'), 'Major:minor diastereomeric ratio per well.')}
 
-<h2>6. Solvent composition</h2>
+<h2>6. Expected products</h2>
+<p>Enumerated with RDKit from the reagent SMILES, ranked by measured performance.
+MW and the candidate m/z are derived from the structure, never typed in. The SMILES
+column is there to be copied straight into a lab notebook or a drawing program.
+These are new compounds, so they carry no CAS number; the CAS of the
+<em>reagents</em> is in the final table.</p>
+{interactive.product_table(results, reagents)}
+
+<h2>7. Solvent composition</h2>
 <p>Stock solutions are not all in the same solvent, so the mixture in a well depends
 on which reagents it received.</p>
 {_table(solvent_variation) if solvent_variation is not None and not solvent_variation.empty else "<p class='note'>Needs dispensed volumes in the workbook.</p>"}
 {_img(figures.get('solvent'), 'Solvent make-up across the screening axis, and against performance.')}
 
-<h2>7. Quality control</h2>
+<h2>8. Quality control</h2>
 <p>This plate carries no controls, so everything below is internal diagnostics:
 it looks for systematic artefacts that would make the map misleading.</p>
 <div class="callout warn"><b>A design limitation, not an analysis one.</b> On this
@@ -268,17 +324,17 @@ without giving up screening space.</div>
 {_qc_table(qc)}
 {_img(figures.get('qc'), 'Row and column drift, edge effect and the effect of precipitate.')}
 
-<h2>8. Structure-reactivity trends</h2>
+<h2>9. Structure-reactivity trends</h2>
 <p>Correlation of RDKit-computed descriptors against performance. With 8 and 12
 levels this generates hypotheses; it does not confirm them.</p>
 {_img(figures.get('descriptors'), 'Spearman rho between reagent descriptor and UV area %.')}
 {_table(corr, max_rows=14)}
 
-<h2>9. Full ranking</h2>
+<h2>10. Full ranking</h2>
 <p>{len(hits)} wells clear the hit threshold (robust z &ge; 2).</p>
 {_table(top, max_rows=30)}
 
-<h2>10. Reagents</h2>
+<h2>11. Reagents</h2>
 {_table(reagents[[c for c in ['role','reagent_id','name','cas','smiles','stock_conc','solvent','volume_ul','mw'] if c in reagents.columns]])}
 {_img(figures.get('struct_amine'), 'Amines used in the screen.')}
 {_img(figures.get('struct_boron'), 'Boron reagents used in the screen.')}

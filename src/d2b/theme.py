@@ -34,7 +34,20 @@ SEQUENTIAL_ORANGE = [
 
 DIVERGING = ["#0e3d7e", "#257de0", "#84b9f3", "#efefef", "#f0a0a0", "#ec4647", "#a81f20"]
 
+# Conversion ramp: pale yellow (nothing) -> deep blue (full conversion).
+# Two hues, so a low well and a high one differ in hue as well as in
+# lightness: the lightness alone still orders them if the hues are lost
+# to colour-vision deficiency or to a greyscale print.
+# ColorBrewer YlGnBu, the yellow-to-navy ramp the D2B screening papers use.
+# Lightness falls monotonically from end to end, so the ordering survives
+# greyscale printing and the common colour-vision deficiencies.
+SEQUENTIAL_YELLOW_BLUE = [
+    "#ffffd9", "#edf8b1", "#c7e9b4", "#7fcdbb", "#41b6c4",
+    "#1d91c0", "#225ea8", "#253494", "#081d58",
+]
+
 cmap_magnitude = LinearSegmentedColormap.from_list("d2b_blue", SEQUENTIAL_BLUE)
+cmap_conversion = LinearSegmentedColormap.from_list("d2b_ylbu", SEQUENTIAL_YELLOW_BLUE)
 cmap_magnitude_alt = LinearSegmentedColormap.from_list("d2b_orange", SEQUENTIAL_ORANGE)
 cmap_diverging = LinearSegmentedColormap.from_list("d2b_div", DIVERGING)
 

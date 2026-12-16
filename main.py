@@ -58,7 +58,8 @@ def main() -> None:
     ap.add_argument("--min-rel", type=float, default=None,
                     help="expected-mass threshold, fraction of the base peak")
     ap.add_argument("--plot", default=None,
-                    help="wells to draw, comma separated, or 'all'")
+                    help="wells to draw: 'all' (the importer's default), "
+                         "'none', or a comma-separated list such as A1,D5")
     ap.add_argument("--value", default=None,
                     choices=["area_pct", "product_area", "dr"],
                     help="quantity the report is built on")
@@ -134,9 +135,10 @@ def main() -> None:
     report = ROOT / "reports/report.html"
     print(f"\nDone in {time.time() - started:.0f}s.  {report}")
     if not args.simulate:
-        print("Before trusting absolute areas, compare a few wells against "
-              "MassLynx:\n  reports/figures/chromatograms/   "
-              "(regenerate with --plot A1,D5,H12)")
+        figs = sorted((ROOT / "reports/figures/chromatograms").glob("*.png"))
+        print(f"Before trusting absolute areas, compare a few wells against "
+              f"MassLynx:\n  reports/figures/chromatograms/  "
+              f"({len(figs)} chromatogram(s); use --plot none to skip drawing them)")
 
 
 def _find_workbook(plate_id: str, kind: str, ap, required: bool = True) -> Path | None:

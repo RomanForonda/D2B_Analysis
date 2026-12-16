@@ -382,14 +382,18 @@ def import_well(
     ms_offset_s: float = 0.0,
     targets: dict[str, float] | None = None,
     min_rel: float = 0.02,
+    trace: Trace | None = None,
     **integration,
 ) -> pd.DataFrame:
     """One .RAW folder -> canonical peak rows (plus diagnostic columns).
 
     With `targets` (expected masses for this well) each peak is searched
     for those masses; without it, each peak carries its base peak.
+
+    Pass `trace` when the caller has already read the folder, so a plate
+    that also exports its chromatograms is not read from disk twice.
     """
-    tr = read_raw(path, wavelength=wavelength, fmt=fmt)
+    tr = trace if trace is not None else read_raw(path, wavelength=wavelength, fmt=fmt)
     peaks = integrate_uv(tr.uv_time, tr.uv, **integration)
 
     found = []
@@ -425,6 +429,8 @@ def import_plate(
     ms_offset_s: float = 0.0,
     reactions: pd.DataFrame | None = None,
     min_rel: float = 0.02,
+    traces_out: str | Path | None = None,
+    n_trace_points: int = 900,
     progress=None,
     **integration,
 ) -> tuple[pd.DataFrame, pd.DataFrame]:
@@ -446,15 +452,29 @@ def import_plate(
 
     expected = expected_masses(reactions) if reactions is not None else {}
 
+    grid = None
+    traces: dict[str, dict] = {}
+
     frames, summary = [], []
     for i, p in enumerate(paths, 1):
         if progress:
             progress(i, len(paths), p.name)
         try:
+            tr = read_raw(p, wavelength=wavelength, fmt=fmt)
+            if traces_out and tr.well:
+                if grid is None:
+                    grid = np.linspace(float(tr.uv_time[0]), float(tr.uv_time[-1]),
+                                       n_trace_points)
+                entry = {"uv": [int(round(v)) for v in _resample(tr.uv_time, tr.uv, grid)]}
+                if polarity in tr.ms:
+                    tic = tr.ms[polarity].sum(axis=1)
+                    entry["ms"] = [int(round(v)) for v in
+                                   _resample(tr.ms_time[polarity], tic, grid)]
+                traces[tr.well] = entry
             df = import_well(p, plate_id, wavelength=wavelength, polarity=polarity,
                              fmt=fmt, ms_offset_s=ms_offset_s, min_rel=min_rel,
                              targets=expected.get(well_from_name(p.name, fmt)),
-                             **integration)
+                             trace=tr, **integration)
         except Exception as exc:                      # keep going; report at the end
             summary.append({"file": p.name, "well": well_from_name(p.name, fmt),
                             "n_peaks": 0, "error": str(exc)})
@@ -473,11 +493,107 @@ def import_plate(
         if len(df):
             frames.append(df)
 
+    if traces_out:
+        import json
+
+        out = Path(traces_out)
+        out.parent.mkdir(parents=True, exist_ok=True)
+        out.write_text(json.dumps({
+            "time": [round(float(t), 4) for t in (grid if grid is not None else [])],
+            "wavelength_nm": wavelength,
+            "ms_polarity": polarity,
+            "wells": traces,
+        }, separators=(",", ":")), encoding="utf-8")
+
     peaks = (pd.concat(frames, ignore_index=True) if frames
              else pd.DataFrame(columns=["plate_id", "well", "reaction_id", "peak_id",
                                         "rt_min", "area_uv", "wavelength_nm",
                                         "mz_observed"]))
     return peaks, pd.DataFrame(summary)
+
+
+# ------------------------------------------------------------------- traces
+
+
+def _resample(x: np.ndarray, y: np.ndarray, grid: np.ndarray) -> np.ndarray:
+    """Peak-preserving downsample: the MAXIMUM in each output bin.
+
+    Averaging or plain interpolation shrinks a sharp peak toward the
+    baseline, which would make the drawn chromatogram disagree with the
+    integrated areas beside it.
+    """
+    n = len(grid)
+    idx = np.clip(np.searchsorted(grid, x, side="right") - 1, 0, n - 1)
+    # Seed with -inf, never NaN: np.maximum(nan, v) is nan, so a NaN seed
+    # would propagate and leave every bin empty.
+    out = np.full(n, -np.inf)
+    np.maximum.at(out, idx, np.asarray(y, dtype=float))
+    seen = np.isfinite(out)
+    if not seen.any():
+        return np.zeros(n)
+    # Bins with no sample at all: carry the previous value rather than a gap.
+    src = np.maximum.accumulate(np.where(seen, np.arange(n), 0))
+    out = out[src]
+    first = int(np.argmax(seen))
+    out[:first] = out[first]
+    return out
+
+
+def export_traces(
+    folder: str | Path,
+    out: str | Path,
+    *,
+    wavelength: float = 254.0,
+    polarity: str = "+",
+    fmt: int = 96,
+    n_points: int = 900,
+    progress=None,
+) -> Path:
+    """Every well's UV trace and total-ion MS trace -> one compact JSON.
+
+    This is what lets the report draw the real chromatograms instead of
+    only the numbers derived from them. Traces are downsampled onto one
+    shared time grid: the grid is stored once and each well carries only
+    its intensities, as integers, which keeps a 96-well plate near 1 MB.
+    """
+    import json
+
+    folder = Path(folder)
+    paths = sorted(p for p in folder.iterdir()
+                   if p.is_dir() and p.suffix.upper() == ".RAW")
+
+    grid = None
+    wells: dict[str, dict] = {}
+    for i, p in enumerate(paths, 1):
+        if progress:
+            progress(i, len(paths), p.name)
+        well = well_from_name(p.name, fmt)
+        if not well:
+            continue
+        try:
+            tr = read_raw(p, wavelength=wavelength, fmt=fmt)
+        except Exception:
+            continue
+        if grid is None:
+            grid = np.linspace(float(tr.uv_time[0]), float(tr.uv_time[-1]), n_points)
+
+        uv = _resample(tr.uv_time, tr.uv, grid)
+        entry = {"uv": [int(round(v)) for v in uv]}
+        if polarity in tr.ms:
+            tic = tr.ms[polarity].sum(axis=1)
+            entry["ms"] = [int(round(v)) for v in _resample(tr.ms_time[polarity], tic, grid)]
+        wells[well] = entry
+
+    payload = {
+        "time": [round(float(t), 4) for t in (grid if grid is not None else [])],
+        "wavelength_nm": wavelength,
+        "ms_polarity": polarity,
+        "wells": wells,
+    }
+    out = Path(out)
+    out.parent.mkdir(parents=True, exist_ok=True)
+    out.write_text(json.dumps(payload, separators=(",", ":")), encoding="utf-8")
+    return out
 
 
 # -------------------------------------------------------------------- figure

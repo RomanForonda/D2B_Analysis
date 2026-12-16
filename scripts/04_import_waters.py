@@ -61,10 +61,17 @@ def main() -> None:
                     help="an expected mass must reach this fraction of the base "
                          "peak to count (default 0.10). Lower it to catch weak "
                          "products, at the cost of matching noise.")
+    ap.add_argument("--traces", type=Path,
+                    default=ROOT / "data/processed/chromatograms.json",
+                    help="where to write the downsampled UV/MS traces the report "
+                         "draws (default data/processed/chromatograms.json)")
+    ap.add_argument("--no-traces", action="store_true",
+                    help="do not export the chromatograms")
     ap.add_argument("--inspect", action="store_true",
                     help="report what was found and write nothing")
-    ap.add_argument("--plot", default=None,
-                    help="comma-separated wells to draw, or 'all'")
+    ap.add_argument("--plot", default="all",
+                    help="wells to draw: 'all' (default), 'none', "
+                         "or a comma-separated list such as A1,D5,H12")
     ap.add_argument("--figdir", type=Path, default=ROOT / "reports/figures/chromatograms")
     ap.add_argument("--out", type=Path, default=None,
                     help="output CSV (default data/lcms/<plate>_peaks.csv)")
@@ -111,10 +118,11 @@ def main() -> None:
     def progress(i, n, name):
         print(f"  [{i:>3}/{n}] {name}", end="\r", flush=True)
 
+    traces_out = None if args.inspect or args.no_traces else args.traces
     peaks, summary = waters.import_plate(
         args.folder, plate_id, wavelength=args.wavelength, polarity=args.polarity,
         fmt=args.format, ms_offset_s=args.ms_offset_s, reactions=reactions,
-        min_rel=args.min_rel, progress=progress, **integration,
+        min_rel=args.min_rel, traces_out=traces_out, progress=progress, **integration,
     )
     print(" " * 70, end="\r")
 
@@ -169,21 +177,34 @@ def main() -> None:
                     print(f"    of these, {len(weak)} sit below 10% of their base "
                           f"peak: treat as tentative.")
 
-    if args.plot:
+    # --inspect is meant to be quick, so it does not draw all 96 by default;
+    # name the wells explicitly if you want figures out of an inspection run.
+    if args.plot != "none" and not (args.inspect and args.plot == "all"):
         wanted = (list(good["well"]) if args.plot == "all"
                   else [w.strip().upper() for w in args.plot.split(",")])
         by_well = dict(zip(summary["well"], summary["file"]))
-        print(f"\nDrawing {len(wanted)} chromatogram(s) in {args.figdir}")
+        # Clear this plate's old figures first: a well that drops out of a
+        # later run would otherwise leave a stale PNG behind, and nothing in
+        # the file name says which run drew it.
+        args.figdir.mkdir(parents=True, exist_ok=True)
+        stale = sorted(args.figdir.glob(f"{plate_id}_*.png"))
+        for p in stale:
+            p.unlink()
+        if stale:
+            print(f"\nRemoved {len(stale)} chromatogram(s) from an earlier run.")
+        print(f"Drawing {len(wanted)} chromatogram(s) in {args.figdir}")
+        drawn = 0
         for w in wanted:
             if w not in by_well:
                 print(f"  ! no run for well {w}")
                 continue
-            out = waters.plot_well(
+            waters.plot_well(
                 args.folder / by_well[w], args.figdir / f"{plate_id}_{w}.png",
                 wavelength=args.wavelength, polarity=args.polarity,
                 ms_offset_s=args.ms_offset_s, **integration,
             )
-            print(f"  {out}")
+            drawn += 1
+        print(f"  {drawn} written.")
 
     if args.inspect:
         print("\n--- per-well summary (first 15) ---")
