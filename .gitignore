@@ -5,16 +5,19 @@ __pycache__/
 # Excel lock files, left behind while a workbook is open
 ~$*.xlsx
 
-# Regenerated from data/raw on every run — derived, not source.
+# ---------------------------------------------------------------------------
+# DATA STAYS OUT OF THE REPO — inputs and outputs alike.
+# Only the code and the empty templates are versioned.
+# ---------------------------------------------------------------------------
+
+# Inputs: plate workbooks, the master inventory, LC-MS exports and peak CSVs.
+data/raw/*
+!data/raw/layout_template.xlsx
+!data/raw/reagents_master_template.xlsx
+
+data/lcms/*
+!data/lcms/.gitkeep
+
+# Outputs: everything the pipeline writes, snapshots included.
 data/processed/
 reports/
-
-# ...except the snapshots, which are the whole point: an immutable record
-# of the reagents as resolved for a given plate. The master inventory is a
-# living file, so without these an old analysis cannot be reconstructed.
-!data/processed/snapshots/
-!data/processed/snapshots/**
-
-# Synthetic peaks used to exercise the pipeline. Delete the exclusion once
-# real exports live here — but never let test data be mistaken for a result.
-data/lcms/P002_peaks.csv
