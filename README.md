@@ -11,11 +11,26 @@ manual steps in between.
 ```bash
 py -m venv .venv
 .venv/Scripts/python.exe -m pip install -r requirements.txt
-
-.venv/Scripts/python.exe scripts/01_prepare.py            # workbook -> tables + expected products
-.venv/Scripts/python.exe scripts/02_analyze.py --simulate # whole pipeline on synthetic data
-.venv/Scripts/python.exe scripts/02_analyze.py --peaks data/lcms/P001_peaks.csv
+# rainbow-api has an optional C extension; if that line fails on a machine
+# without a compiler, install it on its own and it falls back to pure Python:
+.venv/Scripts/python.exe -m pip install --no-build-isolation rainbow-api
 ```
+
+`main.py` runs the whole thing in the right order — inventory check,
+workbook, LC-MS import, analysis — and stops at the first failure:
+
+```bash
+.venv/Scripts/python.exe main.py --plate-id P001        # .RAW folders -> report
+.venv/Scripts/python.exe main.py --simulate             # synthetic data, no LC-MS yet
+.venv/Scripts/python.exe main.py --peaks data/lcms/P001_peaks.csv   # already have a peak list
+```
+
+Useful flags: `--plot A1,D5,H12` to draw those chromatograms,
+`--layout`/`--master` to point at another workbook, `--min-rel` to loosen
+or tighten the expected-mass threshold, `--skip-inventory` to save the
+check on a rerun. The individual steps below still run on their own; this
+only chains them, and makes sure the expected product masses exist before
+the importer goes looking for them.
 
 The report lands in `reports/report.html`, individual figures in
 `reports/figures/`.
