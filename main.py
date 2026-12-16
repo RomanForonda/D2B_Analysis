@@ -75,14 +75,29 @@ def main() -> None:
         run("Checking the reagent inventory", "check_inventory.py")
 
     # 2. Workbook -> tables, expected products, stoichiometry.
+    #    With a plate id and no explicit path, find that plate's workbook
+    #    in data/raw rather than falling back to 01_prepare.py's default,
+    #    which would silently analyse a DIFFERENT plate's design.
+    layout_path, master_path = args.layout, args.master
+    if args.plate_id:
+        if layout_path is None:
+            layout_path = _find_workbook(args.plate_id, "layout", ap)
+        if master_path is None:
+            master_path = _find_workbook(args.plate_id, "master", ap, required=False)
+        print(f"Layout:    {layout_path or '(01_prepare.py default)'}")
+        print(f"Inventory: {master_path or '(none: SMILES must be in the layout)'}")
+
     prepare = []
-    if args.layout:
-        prepare += ["--layout", args.layout]
-    if args.master:
-        prepare += ["--master", args.master]
+    if layout_path:
+        prepare += ["--layout", layout_path]
+    if master_path:
+        prepare += ["--master", master_path]
     run("Reading the design workbook", "01_prepare.py", *prepare)
 
-    plate_id = args.plate_id or _plate_from_processed()
+    # The workbook's own spelling wins over the typed one: 01_prepare.py has
+    # just written it, the importer will adopt it, and every file named after
+    # the plate has to agree or the join downstream finds nothing.
+    plate_id = _plate_from_processed() or args.plate_id
 
     # 3. Instrument data -> the canonical peak CSV.
     peaks = args.peaks
@@ -122,6 +137,54 @@ def main() -> None:
         print("Before trusting absolute areas, compare a few wells against "
               "MassLynx:\n  reports/figures/chromatograms/   "
               "(regenerate with --plot A1,D5,H12)")
+
+
+def _find_workbook(plate_id: str, kind: str, ap, required: bool = True) -> Path | None:
+    """The plate's layout or master inventory in data/raw, by filename.
+
+    Matching is on the plate id appearing in the name, so
+    `layout_P001.xlsx` and `P001.xlsx` both work. Ambiguity is an error
+    rather than a guess: picking the wrong workbook does not fail, it
+    quietly analyses the wrong plate.
+    """
+    sys.path.insert(0, str(ROOT / "src"))
+    from d2b import plates
+
+    raw = ROOT / "data/raw"
+    if not raw.exists():
+        return None
+
+    def is_master(p: Path) -> bool:
+        n = p.name.lower()
+        return "master" in n or "inventory" in n
+
+    candidates = [
+        p for p in sorted(raw.glob("*.xlsx"))
+        if not p.name.startswith("~$")                 # Excel lock file
+        and "template" not in p.name.lower()
+        # P1, P01 and P001 are one plate: leading zeros are not meaning.
+        and plates.name_matches_plate(p.name, plate_id)
+        and (is_master(p) if kind == "master" else not is_master(p))
+    ]
+
+    if len(candidates) == 1:
+        return candidates[0]
+    if not candidates:
+        if required:
+            have = [p.name for p in raw.glob("*.xlsx") if not p.name.startswith("~$")]
+            ap.error(
+                f"No {kind} workbook for plate {plate_id} in data/raw.\n"
+                f"  Name it so the plate id is in it, e.g. "
+                f"{'reagents_master_' if kind == 'master' else 'layout_'}{plate_id}.xlsx,\n"
+                f"  or pass --{'master' if kind == 'master' else 'layout'} <path>.\n"
+                f"  data/raw holds: {', '.join(have) or '(nothing)'}"
+            )
+        return None
+    ap.error(
+        f"More than one {kind} workbook matches plate {plate_id}: "
+        f"{', '.join(p.name for p in candidates)}.\n"
+        f"  Pass --{'master' if kind == 'master' else 'layout'} <path> to say which."
+    )
 
 
 def _plate_from_processed() -> str | None:

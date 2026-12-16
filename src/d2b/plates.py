@@ -56,6 +56,40 @@ def normalize_well(well: str, pad: bool = False) -> str:
     return well_id(r, c, pad=pad)
 
 
+# ------------------------------------------------------------- plate ids
+
+
+def plate_key(plate_id) -> str:
+    """Canonical form of a plate id, for comparison only.
+
+    'P001', 'P01' and 'P1' all give 'p1', so the same plate written three
+    ways is one plate. Leading zeros carry no meaning here, and a run
+    folder, a workbook name and a typed --plate-id rarely agree on them.
+
+    Comparison only: the plate id STORED in the tables stays as the
+    workbook spelled it, so the report says what the chemist wrote.
+    """
+    return re.sub(r"\d+", lambda m: str(int(m.group())), str(plate_id).strip().lower())
+
+
+def same_plate(a, b) -> bool:
+    """Do two plate ids name the same plate, zeros aside?"""
+    return plate_key(a) == plate_key(b)
+
+
+def name_matches_plate(name: str, plate_id) -> bool:
+    """Does a file or folder name refer to this plate?
+
+    The name is split on separators and each piece compared by key, so
+    `layout_P001.xlsx` matches plate `P1` while `P96_layout_1.xlsx` does
+    not match it -- a substring test would have said it did.
+    """
+    stem = str(name).rsplit(".", 1)[0]
+    key = plate_key(plate_id)
+    pieces = re.split(r"[_\s]+", stem)
+    return any(plate_key(p) == key for p in [stem, *pieces])
+
+
 def detect_format(wells) -> int:
     """Smallest known format that contains every given well."""
     max_r = max_c = -1

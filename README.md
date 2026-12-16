@@ -32,6 +32,41 @@ check on a rerun. The individual steps below still run on their own; this
 only chains them, and makes sure the expected product masses exist before
 the importer goes looking for them.
 
+### Where files go, and what they must be called
+
+```
+data/raw/    layout_P001.xlsx            the plate's design
+             reagents_master_P001.xlsx   its reagent inventory
+data/lcms/   <anything>_A1.RAW/          one folder per well
+```
+
+**`--plate-id P001` finds those two workbooks by name**: any `.xlsx` in
+`data/raw` whose filename names the plate, with `master` or `inventory`
+in the name marking the inventory. Templates are skipped. Two files
+matching the same plate is an error rather than a guess — picking the
+wrong one would not fail, it would quietly analyse a different plate's
+design.
+
+**Leading zeros carry no meaning**: `P1`, `P01` and `P001` are one
+plate, so `--plate-id P1` finds `layout_P001.xlsx`. The match is on whole
+name pieces, not substrings, so `P96_layout_1.xlsx` is *not* taken for
+plate `P1`. Whatever you type, the tables, the peak CSV and the report
+all adopt **the workbook's own spelling** — write `P1` against a workbook
+that says `P001` and you still get `P001_peaks.csv`. They have to agree:
+a peak CSV saying `P1` would never join a `reactions.csv` saying `P001`,
+and every well would come out unassigned.
+
+**`.RAW` folders are matched on their tail only**, so the prefix is never
+read and need not be consistent: `MHC_RFS_KK_I_P01_A1.RAW`,
+`MHC_RFS_KK_PO1_A2.RAW` (that one is a letter O) and `A3.RAW` all
+resolve, to `A1`, `A2` and `A3`. What matters is that the name **ends in
+the well**. A run whose tail is not a well is reported, never silently
+dropped.
+
+Because the prefix is ignored, **every `.RAW` folder in the directory is
+read as part of this plate**. Keep one plate per directory and point
+`--raw data/lcms/P002` at the next one.
+
 The report lands in `reports/report.html`, individual figures in
 `reports/figures/`.
 

@@ -26,7 +26,7 @@ import pandas as pd
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT / "src"))
 
-from d2b import lcms, waters  # noqa: E402
+from d2b import lcms, plates, waters  # noqa: E402
 
 
 def main() -> None:
@@ -80,16 +80,29 @@ def main() -> None:
     if not args.no_targets and args.reactions.exists():
         reactions = pd.read_csv(args.reactions)
         if args.plate_id and "plate_id" in reactions:
-            plates_present = set(reactions["plate_id"].astype(str))
-            if args.plate_id not in plates_present:
+            # P1, P01 and P001 are one plate, so match on the key rather
+            # than the spelling.
+            want = plates.plate_key(args.plate_id)
+            keys = reactions["plate_id"].astype(str).map(plates.plate_key)
+            if want not in set(keys):
                 # Silently using another plate's masses would assign peaks to
                 # products this plate never contained.
                 ap.error(
-                    f"{args.reactions} holds plate(s) {sorted(plates_present)}, "
+                    f"{args.reactions} holds plate(s) "
+                    f"{sorted(set(reactions['plate_id'].astype(str)))}, "
                     f"not {args.plate_id}. Run 01_prepare.py for this plate first, "
                     f"or pass --no-targets."
                 )
-            reactions = reactions[reactions["plate_id"].astype(str) == args.plate_id]
+            reactions = reactions[keys == want]
+            # Adopt the workbook's spelling for everything written from here
+            # on. Writing the typed one instead would leave the peak CSV
+            # saying P1 while reactions.csv says P001, and the two would
+            # never join: every well would come out unassigned.
+            workbook_id = str(reactions["plate_id"].iloc[0])
+            if workbook_id != plate_id:
+                print(f"Plate id: using {workbook_id!r} from the workbook "
+                      f"(you typed {plate_id!r})")
+                plate_id = workbook_id
         print(f"Expected masses from {args.reactions} ({len(reactions)} wells)")
     elif not args.no_targets:
         print(f"No {args.reactions} yet: keeping each peak's base-peak m/z.")
@@ -182,7 +195,7 @@ def main() -> None:
     if not args.plate_id:
         ap.error("--plate-id is required when writing (or use --inspect first)")
 
-    out = args.out or ROOT / "data/lcms" / f"{args.plate_id}_peaks.csv"
+    out = args.out or ROOT / "data/lcms" / f"{plate_id}_peaks.csv"
     out.parent.mkdir(parents=True, exist_ok=True)
     peaks = peaks[peaks["well"].notna()]
     peaks.to_csv(out, index=False)
